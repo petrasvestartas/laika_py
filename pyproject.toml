@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "laika_py"
-version = "0.4.0"
+version = "0.5.0"
 description = "A minimal Python geometry library"
 authors = [{name = "Petras Vestartas", email = "petrasvestartas@gmail.com"}]
 license = {text = "MIT"}
