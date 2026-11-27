@@ -777,7 +777,7 @@ def test_session_json_roundtrip():
 
 
 @MINI_TEST("Session", "Protobuf Roundtrip")
-def test_laika_protobuf_roundtrip():
+def test_session_protobuf_roundtrip():
     from laika_py import Session
     from laika_py import Point
     from pathlib import Path
