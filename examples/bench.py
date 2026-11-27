@@ -394,6 +394,6 @@ layer_move([sizes[0], sizes[1]])
 """
 description: undo/redo cost of the tombstone kernel, printed, never asserted; the Python port of laika_rs/examples/bench.rs.
 
-directory: cd ~/code/code_cpp/session_worktrees/tomb/session/laika_py
+directory: cd ~/code/code_cpp/session_worktrees/tomb/laika/laika_py
 run: timeout 10m systemd-run --user --scope -p MemoryMax=6G ../uvlaika/bin/python examples/bench.py
 """
