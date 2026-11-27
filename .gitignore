@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+venv/
+env/
+ENV/
+uvlaika/
+session/
+
+# Documentation
+docs_output/
+_build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+
+# Test roundtrip artifacts: rewritten by every minitest run (fresh random GUIDs =
+# perpetual churn) and regenerated on the first run of a fresh clone.
+serialization/test_*
