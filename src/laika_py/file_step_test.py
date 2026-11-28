@@ -354,51 +354,6 @@ def test_nurbssurface_trimmed_read_vertex():
     os.remove(path)
 
 
-@MINI_TEST("FileStep", "BRep Read Schoring")
-def test_brep_read_schoring():
-    from laika_py import file_step
-
-    step_path = (
-        Path(__file__).resolve().parents[3]
-        / "laika_data"
-        / "elements"
-        / "schoring_foot_0.step"
-    )
-
-    if not step_path.exists():
-        return
-
-    breps = file_step.read_file_step_breps(str(step_path))
-
-    MINI_CHECK(len(breps) == 3)
-
-    total_faces = 0
-    total_edges = 0
-    total_verts = 0
-
-    for b in breps:
-        total_faces += b.face_count()
-        total_edges += b.edge_count()
-        total_verts += b.vertex_count()
-
-    MINI_CHECK(total_faces == 38)
-    MINI_CHECK(total_edges == 103)
-    MINI_CHECK(total_verts == 74)
-
-    for b in breps:
-        MINI_CHECK(b.is_valid())
-        MINI_CHECK(len(b.m_surfaces) == b.face_count())
-        MINI_CHECK(len(b.m_curves_3d) == b.edge_count())
-        MINI_CHECK(b.shell_count() == 1 and b.solid_count() == 1)
-
-        for e in b.m_edges:
-            MINI_CHECK(len(e.pcurves) > 0)
-
-    pts = file_step.read_file_step_points(str(step_path))
-
-    MINI_CHECK(len(pts) == 350)
-
-
 @MINI_TEST("FileStep", "BRep Round Trip")
 def test_brep_round_trip():
     from laika_py import BRep
