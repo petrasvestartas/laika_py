@@ -127,9 +127,17 @@ class BRepRef:
 class BRepVertex:
     """BRep_TVertex"""
 
-    def __init__(self, point: Point | None = None, tolerance: float = 0.0):
+    def __init__(
+        self,
+        point: Point | None = None,
+        tolerance: float = 0.0,
+        guid: str = "",
+        attributes_json: str = "",
+    ):
         self.point = point if point is not None else Point(0.0, 0.0, 0.0)  # Position.
         self.tolerance = tolerance  # Vertex tolerance.
+        self.guid = guid  # Identity of its own, empty when none.
+        self.attributes_json = attributes_json  # User attributes as a JSON object, empty when none.
 
 
 class BRepCurveOnSurface:
@@ -156,6 +164,8 @@ class BRepEdge:
         self.tolerance = 0.0  # Edge tolerance.
         self.degenerated = False  # True for a pole or apex edge.
         self.pcurves: list[BRepCurveOnSurface] = []  # One per surface.
+        self.guid = ""  # Identity of its own, empty when none.
+        self.attributes_json = ""  # User attributes as a JSON object, empty when none.
 
 
 class BRepWire:
@@ -173,6 +183,8 @@ class BRepFace:
         self.wires: list[BRepRef] = []  # Outer wire first, then holes.
         self.tolerance = 0.0  # Face tolerance.
         self.facecolor: Color | None = None  # Display color, None when unset.
+        self.guid = ""  # Identity of its own, empty when none.
+        self.attributes_json = ""  # User attributes as a JSON object, empty when none.
 
 
 class BRepShell:
@@ -2524,9 +2536,17 @@ def _edge_to_json(e: BRepEdge) -> dict:
     """JSON object of an edge, fields in alphabetical order"""
 
     ej = {}
+
+    if e.attributes_json:
+        ej["attributes_json"] = e.attributes_json
+
     ej["curve_3d_index"] = e.curve_3d_index
     ej["degenerated"] = e.degenerated
     ej["end_vertex"] = e.end_vertex
+
+    if e.guid:
+        ej["guid"] = e.guid
+
     ej["pcurves"] = []
 
     for pc in e.pcurves:
@@ -2548,9 +2568,11 @@ def _edge_from_json(e: dict) -> BRepEdge:
     """Edge of a JSON object"""
 
     be = BRepEdge()
+    be.attributes_json = e.get("attributes_json", "")
     be.curve_3d_index = e["curve_3d_index"]
     be.degenerated = e["degenerated"]
     be.end_vertex = e["end_vertex"]
+    be.guid = e.get("guid", "")
 
     for pc in e["pcurves"]:
         be.pcurves.append(
@@ -2570,8 +2592,14 @@ def _face_to_json(f: BRepFace) -> dict:
 
     fj = {}
 
+    if f.attributes_json:
+        fj["attributes_json"] = f.attributes_json
+
     if f.facecolor is not None:
         fj["facecolor"] = f.facecolor.__jsondump__()
+
+    if f.guid:
+        fj["guid"] = f.guid
 
     fj["surface_index"] = f.surface_index
     fj["tolerance"] = f.tolerance
@@ -2586,15 +2614,46 @@ def _face_from_json(f: dict) -> BRepFace:
     from .file_encoders import file_decode_node
 
     bf = BRepFace()
+    bf.attributes_json = f.get("attributes_json", "")
 
     if "facecolor" in f:
         bf.facecolor = file_decode_node(f["facecolor"])
 
+    bf.guid = f.get("guid", "")
     bf.surface_index = f["surface_index"]
     bf.tolerance = f["tolerance"]
     bf.wires = _refs_from_json(f["wires"])
 
     return bf
+
+
+def _vertex_to_json(v: BRepVertex) -> dict:
+    """JSON object of a vertex, identity only when set"""
+
+    vj = {}
+
+    if v.attributes_json:
+        vj["attributes_json"] = v.attributes_json
+
+    if v.guid:
+        vj["guid"] = v.guid
+
+    vj["point"] = [v.point[0], v.point[1], v.point[2]]
+    vj["tolerance"] = v.tolerance
+
+    return vj
+
+
+def _vertex_from_json(v: dict) -> BRepVertex:
+    """Vertex of a JSON object"""
+
+    bv = BRepVertex()
+    bv.attributes_json = v.get("attributes_json", "")
+    bv.guid = v.get("guid", "")
+    bv.point = Point(v["point"][0], v["point"][1], v["point"][2])
+    bv.tolerance = v["tolerance"]
+
+    return bv
 
 
 def _refs_to_proto(refs: list[BRepRef], out) -> None:
@@ -2617,8 +2676,8 @@ def _refs_from_proto(arr) -> list[BRepRef]:
     return refs
 
 
-def _edge_to_proto(e: BRepEdge, p) -> None:
-    """Fill a proto edge"""
+def _edge_to_proto(e: BRepEdge, p, identity: bool) -> None:
+    """Fill a proto edge, its guid and attributes with identity"""
 
     p.curve_3d_index = e.curve_3d_index
     p.start_vertex = e.start_vertex
@@ -2632,9 +2691,13 @@ def _edge_to_proto(e: BRepEdge, p) -> None:
         q.curve_2d_index = pc.curve_2d_index
         q.curve_2d_index_2 = pc.curve_2d_index_2
 
+    if identity:
+        p.guid = e.guid
+        p.attributes_json = e.attributes_json
 
-def _edge_from_proto(e) -> BRepEdge:
-    """Edge of a proto edge"""
+
+def _edge_from_proto(e, identity) -> BRepEdge:
+    """Edge of a proto edge, its guid and attributes from `identity`"""
 
     be = BRepEdge()
     be.curve_3d_index = e.curve_3d_index
@@ -2647,6 +2710,9 @@ def _edge_from_proto(e) -> BRepEdge:
         be.pcurves.append(
             BRepCurveOnSurface(pc.surface_index, pc.curve_2d_index, pc.curve_2d_index_2)
         )
+
+    be.guid = identity.guid
+    be.attributes_json = identity.attributes_json
 
     return be
 
@@ -2661,6 +2727,9 @@ def _face_to_proto(f: BRepFace, p) -> None:
     if f.facecolor is not None:
         p.facecolor.CopyFrom(f.facecolor.to_proto())
 
+    p.guid = f.guid
+    p.attributes_json = f.attributes_json
+
 
 def _face_from_proto(f) -> BRepFace:
     """Face of a proto face"""
@@ -2673,7 +2742,259 @@ def _face_from_proto(f) -> BRepFace:
     if f.HasField("facecolor"):
         bf.facecolor = Color.from_proto(f.facecolor)
 
+    bf.guid = f.guid
+    bf.attributes_json = f.attributes_json
+
     return bf
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Distance
+# ═══════════════════════════════════════════════════════════════════════════
+_SAMPLES = 32  # Segments a pcurve is cut into for the inside test.
+_STEPS = 100  # Alternating projections at most.
+_NEWTON = 50  # Newton steps of a foot at most.
+
+
+class _Trim:
+    """The boundary of a face in its surface's parameters: every pcurve of its wires as a chain of points, and their box [u0, u1, v0, v1]"""
+
+    def __init__(self):
+        self.chains: list[list[Point]] = []  # One per edge use.
+        self.bounds = [0.0, 0.0, 0.0, 0.0]  # Parameter box of the chains.
+
+
+def _use_pcurve(b: BRep, face_index: int, use: BRepRef) -> NurbsCurve | None:
+    """The pcurve an edge use runs over on a face, None when the edge has none there"""
+
+    index = b.pcurve_index(use.index, face_index, use.orientation)
+
+    if index < 0:
+        return None
+
+    return b.m_curves_2d[index]
+
+
+def _face_trims(b: BRep) -> list[_Trim]:
+    """The trim of every face, in face order"""
+
+    trims = []
+
+    for f in range(b.face_count()):
+        trim = _Trim()
+        trim.bounds = [math.inf, -math.inf, math.inf, -math.inf]
+
+        for wire in b.m_faces[f].wires:
+            for use in b.wire_edges(wire):
+                pcurve = _use_pcurve(b, f, use)
+
+                if pcurve is None:
+                    continue
+
+                domain = pcurve.domain()
+                chain = []
+
+                for i in range(_SAMPLES + 1):
+                    uv = pcurve.point_at(domain[0] + (domain[1] - domain[0]) * i / _SAMPLES)
+                    trim.bounds = [min(trim.bounds[0], uv[0]), max(trim.bounds[1], uv[0]), min(trim.bounds[2], uv[1]), max(trim.bounds[3], uv[1])]
+                    chain.append(uv)
+
+                trim.chains.append(chain)
+
+        trims.append(trim)
+
+    return trims
+
+
+def _inside(trim: _Trim, u: float, v: float) -> bool:
+    """Whether (u, v) lies inside a trim: a ray along +u crosses its chains an odd number of times"""
+
+    if u < trim.bounds[0] or u > trim.bounds[1] or v < trim.bounds[2] or v > trim.bounds[3]:
+        return False
+
+    odd = False
+
+    for chain in trim.chains:
+        for i in range(1, len(chain)):
+            a = chain[i - 1]
+            b = chain[i]
+
+            if (a[1] > v) == (b[1] > v):
+                continue
+
+            if a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > u:
+                odd = not odd
+
+    return odd
+
+
+def _uv_seed(mesh: Mesh, point: Point) -> tuple[float, float] | None:
+    """Parameters near the foot of a point on a face, from the corners of the face mesh polygon nearest to it; None without parameters on the mesh"""
+
+    hit = Closest.mesh_point(mesh, point)
+    keys = mesh.face_vertices(hit[1])
+    weights = 0.0
+    u = 0.0
+    v = 0.0
+
+    if keys is None:
+        return None
+
+    for key in keys:
+        ku = mesh.vertex_attribute(key, "u")
+        kv = mesh.vertex_attribute(key, "v")
+
+        if ku is None or kv is None:
+            return None
+
+        gap = mesh.vertex_point(key).distance(hit[0])
+
+        if gap < 1e-12:
+            return (ku, kv)
+
+        weights += 1.0 / gap
+        u += ku / gap
+        v += kv / gap
+
+    return (u / weights, v / weights)
+
+
+def _surface_foot(surface: NurbsSurface, point: Point, u: float, v: float) -> tuple[float, float]:
+    """Parameters of the foot of a point on a surface: damped Newton on the squared distance from (u, v), within the domain"""
+
+    range_u = surface.domain(0)
+    range_v = surface.domain(1)
+
+    for _ in range(_NEWTON):
+        d = surface.evaluate(u, v, 2)
+        r = surface.point_at(u, v) - point
+        gu = r.dot(d[3])
+        gv = r.dot(d[1])
+        huu = d[3].dot(d[3]) + r.dot(d[5])
+        huv = d[3].dot(d[1]) + r.dot(d[4])
+        hvv = d[1].dot(d[1]) + r.dot(d[2])
+
+        if huu <= 0.0 or hvv <= 0.0 or huu * hvv <= huv * huv:
+            huu = d[3].dot(d[3])
+            huv = d[3].dot(d[1])
+            hvv = d[1].dot(d[1])
+
+        damping = 1e-12 * (huu + hvv) + 1e-300
+        huu += damping
+        hvv += damping
+        det = huu * hvv - huv * huv
+        du = (hvv * gu - huv * gv) / det
+        dv = (huu * gv - huv * gu) / det
+        gap = r.magnitude()
+        nu = u
+        nv = v
+
+        for _ in range(_NEWTON):
+            nu = min(max(u - du, range_u[0]), range_u[1])
+            nv = min(max(v - dv, range_v[0]), range_v[1])
+
+            if surface.point_at(nu, nv).distance(point) <= gap:
+                break
+
+            du *= 0.5
+            dv *= 0.5
+
+        done = abs(nu - u) + abs(nv - v) <= 1e-15 * (1.0 + abs(u) + abs(v))
+        u = nu
+        v = nv
+
+        if done:
+            break
+
+    return (u, v)
+
+
+def _closest_point(b: BRep, trims: list[_Trim], meshes: list[Mesh], point: Point) -> Point:
+    """Closest point of a BRep to a point: the foot on a face's surface where it lies inside the face, else the nearest point of an edge or vertex"""
+
+    best = point
+    gap = math.inf
+
+    for f in range(b.face_count()):
+        surface = b.m_surfaces[b.m_faces[f].surface_index]
+        seed = _uv_seed(meshes[f], point)
+
+        if seed is None:
+            seed = Closest.surface_point(surface, point)
+
+        u, v = _surface_foot(surface, point, seed[0], seed[1])
+
+        if not _inside(trims[f], u, v):
+            continue
+
+        foot = surface.point_at(u, v)
+
+        if foot.distance(point) < gap:
+            best = foot
+            gap = foot.distance(point)
+
+    for e in range(b.edge_count()):
+        if b.m_edges[e].degenerated:
+            continue
+
+        curve = b.m_curves_3d[b.m_edges[e].curve_3d_index]
+        t, _ = Closest.curve_point(curve, point)
+        foot = curve.point_at(t)
+
+        if foot.distance(point) < gap:
+            best = foot
+            gap = foot.distance(point)
+
+    for v in b.m_vertices:
+        if v.point.distance(point) < gap:
+            best = v.point
+            gap = v.point.distance(point)
+
+    return best
+
+
+def _nearest_samples(mesh_a: Mesh, mesh_b: Mesh) -> tuple[Point, Point]:
+    """The nearest pair among every vertex of either mesh and its closest point on the other"""
+
+    points_a = mesh_a.to_vertices_and_faces()[0]
+    points_b = mesh_b.to_vertices_and_faces()[0]
+    best = (Point(0, 0, 0), Point(0, 0, 0))
+    gap = math.inf
+
+    for p in points_a:
+        hit = Closest.mesh_point(mesh_b, p)
+
+        if hit[2] < gap:
+            best = (p, hit[0])
+            gap = hit[2]
+
+    for p in points_b:
+        hit = Closest.mesh_point(mesh_a, p)
+
+        if hit[2] < gap:
+            best = (hit[0], p)
+            gap = hit[2]
+
+    return best
+
+
+def _winding(mesh: Mesh, point: Point) -> float:
+    """Winding number of a closed mesh about a point: the signed solid angles of its triangles over 4 pi"""
+
+    data = mesh.to_vertices_and_faces()
+    angle = 0.0
+
+    for face in data[1]:
+        for i in range(2, len(face)):
+            a = data[0][face[0]] - point
+            b = data[0][face[i - 1]] - point
+            c = data[0][face[i]] - point
+            la = a.magnitude()
+            lb = b.magnitude()
+            lc = c.magnitude()
+            angle += 2.0 * math.atan2(a.dot(b.cross(c)), la * lb * lc + a.dot(b) * lc + a.dot(c) * lb + b.dot(c) * la)
+
+    return angle / (4.0 * PI)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2694,6 +3015,7 @@ class BRep:
         self.is_locked = False  # Whether a viewer keeps it from moving.
         self.width = 1.0  # Display width.
         self.surfacecolor = Color.lightgrey()  # Display color of the faces.
+        self.units = ""  # Length unit of the coordinates, such as "mm", empty when unknown.
         self.m_surfaces: list[NurbsSurface] = []  # Surface pool.
         self.m_curves_3d: list[NurbsCurve] = []  # 3D edge curve pool.
         self.m_curves_2d: list[NurbsCurve] = []  # Pcurve pool.
@@ -3079,7 +3401,7 @@ class BRep:
     # Operators
     # ═══════════════════════════════════════════════════════════════════════════
     def __eq__(self, other):
-        """Compare name, width, color and table sizes; guid ignored."""
+        """Compare name, width, color, units and table sizes; guid ignored."""
 
         if not isinstance(other, BRep):
             return False
@@ -3090,6 +3412,7 @@ class BRep:
             and self.is_locked == other.is_locked
             and self.width == other.width
             and self.surfacecolor == other.surfacecolor
+            and self.units == other.units
             and len(self.m_surfaces) == len(other.m_surfaces)
             and len(self.m_vertices) == len(other.m_vertices)
             and len(self.m_edges) == len(other.m_edges)
@@ -3100,7 +3423,7 @@ class BRep:
         )
 
     def __ne__(self, other):
-        """Compare name, width, color and table sizes; guid ignored."""
+        """Compare name, width, color, units and table sizes; guid ignored."""
 
         return not self.__eq__(other)
 
@@ -3372,6 +3695,50 @@ class BRep:
         """Volume of the tessellated boundary (divergence theorem); meaningful for solids only"""
 
         return self.mesh().volume()
+
+    def distance_to_brep(self, other: BRep, tolerance: float = 1e-7) -> tuple[float, Point, Point]:
+        """Minimum distance to another BRep and the closest point on each: 0 where they touch, cross or one solid holds the other."""
+
+        mesh_a = self.mesh()
+        mesh_b = other.mesh()
+        meshes_a = self.face_meshes()
+        meshes_b = other.face_meshes()
+        trims_a = _face_trims(self)
+        trims_b = _face_trims(other)
+        seed = _nearest_samples(mesh_a, mesh_b)
+        a = _closest_point(self, trims_a, meshes_a, seed[0])
+        b = _closest_point(other, trims_b, meshes_b, a)
+        gap = a.distance(b)
+
+        for _ in range(_STEPS):
+            if gap <= tolerance:
+                break
+
+            next_a = _closest_point(self, trims_a, meshes_a, b)
+            next_b = _closest_point(other, trims_b, meshes_b, next_a)
+            next_gap = next_a.distance(next_b)
+
+            if next_gap >= gap:
+                break
+
+            done = gap - next_gap <= 0.01 * tolerance
+            a = next_a
+            b = next_b
+            gap = next_gap
+
+            if done:
+                break
+
+        if gap <= tolerance:
+            return (0.0, a, b)
+
+        if other.is_solid() and abs(_winding(mesh_b, a)) > 0.5:
+            return (0.0, a, a)
+
+        if self.is_solid() and abs(_winding(mesh_a, b)) > 0.5:
+            return (0.0, b, b)
+
+        return (gap, a, b)
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Building
@@ -3731,15 +4098,14 @@ class BRep:
             j["surfaces"].append(s.__jsondump__())
 
         j["type"] = "BRep"
+
+        if self.units:
+            j["units"] = self.units
+
         j["vertices"] = []
 
         for v in self.m_vertices:
-            j["vertices"].append(
-                {
-                    "point": [v.point[0], v.point[1], v.point[2]],
-                    "tolerance": v.tolerance,
-                }
-            )
+            j["vertices"].append(_vertex_to_json(v))
 
         j["width"] = self.width
         j["wires"] = []
@@ -3765,6 +4131,8 @@ class BRep:
         if "surfacecolor" in data:
             b.surfacecolor = file_decode_node(data["surfacecolor"])
 
+        b.units = data.get("units", "")
+
         for c in data.get("curves_2d", []):
             b.m_curves_2d.append(file_decode_node(c))
 
@@ -3775,11 +4143,7 @@ class BRep:
             b.m_surfaces.append(file_decode_node(s))
 
         for v in data.get("vertices", []):
-            b.m_vertices.append(
-                BRepVertex(
-                    Point(v["point"][0], v["point"][1], v["point"][2]), v["tolerance"]
-                )
-            )
+            b.m_vertices.append(_vertex_from_json(v))
 
         for e in data.get("edges", []):
             b.m_edges.append(_edge_from_json(e))
@@ -3844,6 +4208,7 @@ class BRep:
             proto.is_locked = True
 
         proto.width = self.width
+        proto.units = self.units
 
         for c in self.m_curves_2d:
             proto.curves_2d.add().CopyFrom(c.to_proto())
@@ -3860,9 +4225,11 @@ class BRep:
             p.point.y = v.point[1]
             p.point.z = v.point[2]
             p.tolerance = v.tolerance
+            p.guid = v.guid
+            p.attributes_json = v.attributes_json
 
         for e in self.m_edges:
-            _edge_to_proto(e, proto.edges.add())
+            _edge_to_proto(e, proto.edges.add(), True)
 
         for w in self.m_wires:
             _refs_to_proto(w.edges, proto.wires.add().edges)
@@ -3893,6 +4260,7 @@ class BRep:
         b.is_visible = not proto.HasField("is_visible") or proto.is_visible
         b.is_locked = proto.is_locked
         b.width = proto.width
+        b.units = proto.units
 
         for c in proto.curves_2d:
             b.m_curves_2d.append(NurbsCurve.from_proto(c))
@@ -3905,11 +4273,16 @@ class BRep:
 
         for v in proto.vertices:
             b.m_vertices.append(
-                BRepVertex(Point(v.point.x, v.point.y, v.point.z), v.tolerance)
+                BRepVertex(
+                    Point(v.point.x, v.point.y, v.point.z),
+                    v.tolerance,
+                    v.guid,
+                    v.attributes_json,
+                )
             )
 
         for e in proto.edges:
-            b.m_edges.append(_edge_from_proto(e))
+            b.m_edges.append(_edge_from_proto(e, e))
 
         for w in proto.wires:
             b.m_wires.append(BRepWire(_refs_from_proto(w.edges)))

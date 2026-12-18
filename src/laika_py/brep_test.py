@@ -1,3 +1,5 @@
+import math
+
 from .mini_test import MINI_TEST
 from .mini_test import MINI_CHECK
 from .mini_test import run_all
@@ -1342,6 +1344,105 @@ def test_brep_protobuf_roundtrip():
     MINI_CHECK(loaded.is_solid())
     MINI_CHECK(loaded.m_edges[2].pcurves[0].curve_2d_index_2 >= 0)
     MINI_CHECK(loaded.m_wires[0].edges[2].orientation == BRepOrientation.Reversed)
+
+
+@MINI_TEST("BRep", "Element Identity")
+def test_brep_element_identity():
+    from laika_py import BRep
+
+    box = BRep.create_box(2, 2, 2)
+    box.units = "mm"
+    box.m_vertices[0].guid = "9ce80834-27a0-4105-9330-4329fced650e"
+    box.m_edges[1].guid = "1f0b7a52-3c1d-4e8a-9b6f-2d4c5e6f7a8b"
+    box.m_edges[1].attributes_json = '{"weld":true}'
+    box.m_faces[2].guid = "6a5b4c3d-2e1f-4a0b-8c9d-0e1f2a3b4c5d"
+    box.m_faces[2].attributes_json = '{"material":"steel","zones":[1,3]}'
+
+    from_json = BRep.file_json_loads(box.file_json_dumps())
+    from_proto = BRep.pb_loads(box.pb_dumps())
+
+    MINI_CHECK(from_json == box)
+    MINI_CHECK(from_json.units == "mm")
+    MINI_CHECK(from_json.m_vertices[0].guid == box.m_vertices[0].guid)
+    MINI_CHECK(from_json.m_edges[1].guid == box.m_edges[1].guid)
+    MINI_CHECK(from_json.m_edges[1].attributes_json == box.m_edges[1].attributes_json)
+    MINI_CHECK(from_json.m_faces[2].attributes_json == box.m_faces[2].attributes_json)
+    MINI_CHECK(from_json.m_faces[3].guid == "")
+    MINI_CHECK(from_proto == box)
+    MINI_CHECK(from_proto.units == "mm")
+    MINI_CHECK(from_proto.m_vertices[0].guid == box.m_vertices[0].guid)
+    MINI_CHECK(from_proto.m_edges[1].guid == box.m_edges[1].guid)
+    MINI_CHECK(from_proto.m_edges[1].attributes_json == box.m_edges[1].attributes_json)
+    MINI_CHECK(from_proto.m_faces[2].attributes_json == box.m_faces[2].attributes_json)
+    MINI_CHECK(from_proto.m_faces[3].guid == "")
+    MINI_CHECK(BRep.create_box(2, 2, 2) != box)
+
+
+@MINI_TEST("BRep", "Protobuf Legacy File")
+def test_brep_protobuf_legacy_file():
+    from laika_py import BRep
+    from laika_py.tolerance import PI
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent.parent / "tests" / "fixtures" / "brep_legacy.pb"
+    loaded = BRep.pb_load(path)
+
+    MINI_CHECK(loaded.name == "legacy_cylinder")
+    MINI_CHECK(loaded.units == "")
+    MINI_CHECK(loaded.face_count() == 3)
+    MINI_CHECK(loaded.edge_count() == 3)
+    MINI_CHECK(loaded.vertex_count() == 2)
+    MINI_CHECK(loaded.m_faces[0].guid == "")
+    MINI_CHECK(loaded.is_solid())
+    MINI_CHECK(abs(loaded.volume() - PI * 9.0) < 0.5)
+    MINI_CHECK(BRep.pb_loads(loaded.pb_dumps()) == loaded)
+
+
+@MINI_TEST("BRep", "Distance To Brep")
+def test_brep_distance_to_brep():
+    from laika_py import BRep
+    from laika_py import Point
+    from laika_py import Xform
+    from laika_py.tolerance import PI
+    from pathlib import Path
+
+    box = BRep.create_box(2, 2, 2)
+    far_box = box.transformed(Xform.translation(5, 0, 0))
+    sphere = BRep.create_sphere(1.0).transformed(Xform.translation(0, 0, 5))
+    big_sphere = BRep.create_sphere(2.0).transformed(Xform.translation(3, 4, 12))
+    cylinder = BRep.create_cylinder(1.0, 4.0)
+    crossing = BRep.create_cylinder(0.5, 4.0).transformed(Xform.translation(-2, 3, 2) * Xform.rotation_y(0.5 * PI))
+    torus = BRep.create_torus(3.0, 1.0)
+    touching = box.transformed(Xform.translation(2, 0, 0))
+    inner = BRep.create_sphere(0.5).transformed(Xform.translation(0.2, 0.1, 0))
+    legacy = BRep.pb_load(Path(__file__).parent.parent.parent / "tests" / "fixtures" / "brep_legacy.pb")
+    above = BRep.create_sphere(1.0).transformed(Xform.translation(3, 4, 6))
+
+    d0, a0, b0 = box.distance_to_brep(far_box)
+    d1, a1, b1 = box.distance_to_brep(sphere)
+    d2, a2, b2 = BRep.create_sphere(1.0).distance_to_brep(big_sphere)
+    d3, a3, b3 = cylinder.distance_to_brep(crossing)
+    d4, _a4, _b4 = BRep.create_sphere(1.0).distance_to_brep(torus)
+    d5, _a5, _b5 = box.distance_to_brep(touching)
+    d6, _a6, _b6 = inner.distance_to_brep(box)
+    d7, _a7, _b7 = box.distance_to_brep(inner)
+    d8, a8, _b8 = legacy.distance_to_brep(above)
+
+    MINI_CHECK(abs(d0 - 3.0) < 1e-6)
+    MINI_CHECK(abs(a0[0] - 1.0) < 1e-6 and abs(b0[0] - 4.0) < 1e-6)
+    MINI_CHECK(abs(d1 - 3.0) < 1e-6)
+    MINI_CHECK(a1.distance(Point(0, 0, 1)) < 1e-6 and b1.distance(Point(0, 0, 4)) < 1e-6)
+    MINI_CHECK(abs(d2 - 10.0) < 1e-6)
+    MINI_CHECK(a2.distance(Point(3.0 / 13.0, 4.0 / 13.0, 12.0 / 13.0)) < 1e-5)
+    MINI_CHECK(abs(a2.distance(b2) - d2) < 1e-9)
+    MINI_CHECK(abs(d3 - 1.5) < 1e-6)
+    MINI_CHECK(a3.distance(Point(0, 1, 2)) < 1e-4 and b3.distance(Point(0, 2.5, 2)) < 1e-4)
+    MINI_CHECK(abs(d4 - 1.0) < 1e-6)
+    MINI_CHECK(d5 == 0.0)
+    MINI_CHECK(d6 == 0.0)
+    MINI_CHECK(d7 == 0.0)
+    MINI_CHECK(abs(d8 - (math.sqrt(16.25) - 1.0)) < 1e-6)
+    MINI_CHECK(a8.distance(Point(0.9, 1.2, 4)) < 1e-6)
 
 
 @MINI_TEST("BRep", "Volume")
