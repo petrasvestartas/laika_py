@@ -650,18 +650,13 @@ def ray_mesh_hits(
 
     hits: list[RayHit] = []
 
-    vertices, faces = mesh.to_vertices_and_faces()
+    face_keys = mesh.faces()
 
-    for i in range(len(faces)):
-        face = faces[i]
-
-        if len(face) < 3:
-            continue
-
-        for j in range(1, len(face) - 1):
-            v0 = vertices[face[0]]
-            v1 = vertices[face[j]]
-            v2 = vertices[face[j + 1]]
+    for i in range(len(face_keys)):
+        for triangle in mesh.face_triangles(face_keys[i]):
+            v0 = mesh.vertex[triangle[0]].position()
+            v1 = mesh.vertex[triangle[1]].position()
+            v2 = mesh.vertex[triangle[2]].position()
 
             hit, t, u, v, _ = ray_triangle_parameters(
                 origin, direction, v0, v1, v2, epsilon

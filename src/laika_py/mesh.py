@@ -10,6 +10,8 @@ import math
 import struct
 import uuid
 
+import numpy as np
+
 if TYPE_CHECKING:
     from .proto import mesh_pb2
     from pathlib import Path
@@ -45,6 +47,14 @@ class NormalWeighting(Enum):
     AREA = "area"
     ANGLE = "angle"
     UNIFORM = "uniform"
+
+
+class QuadDiagonal(Enum):
+    """Diagonal that splits a quad into two triangles."""
+
+    SHORTEST = "shortest"  # Shortest diagonal whose triangles keep the face orientation, else 02.
+    DIAGONAL02 = "diagonal02"  # Diagonal from corner 0 to corner 2.
+    DIAGONAL13 = "diagonal13"  # Diagonal from corner 1 to corner 3.
 
 
 class Attributes:
@@ -2250,9 +2260,38 @@ def _section_edges(
                 edges[key] = edges.get(key, 0) | sides
 
 
-def _section_links(
+class _SectionFace:
+    """One face of a section: its rings with the holes turned against the outer ring, and its Newell normal."""
+
+    def __init__(self, rings: list[list[int]], normal: Vector):
+        """Construct from the rings and normal."""
+
+        self.rings = rings  # Outer ring, then the holes.
+        self.normal = normal  # Newell normal of the outer ring.
+
+
+def _section_faces(
+    keys: list[int],
     faces: dict[int, list[int]],
     holes: dict[int, list[list[int]]],
+    points: dict[int, Point],
+) -> list[_SectionFace]:
+    """The section faces of the given keys, in the order given."""
+
+    result = []
+
+    for key in keys:
+        ring = faces[key]
+        normal = _newell_normal(_cut_points(ring, points))
+        result.append(
+            _SectionFace(_cut_rings(key, ring, holes, normal, points), normal)
+        )
+
+    return result
+
+
+def _section_links(
+    faces: list[_SectionFace],
     distance: dict[int, float],
     points: dict[int, Point],
     axis: Vector,
@@ -2263,26 +2302,24 @@ def _section_links(
     links = {}
     edges = {}
 
-    for face, vertices in sorted(faces.items()):
-        normal = _newell_normal(_cut_points(vertices, points))
-        rings = _cut_rings(face, vertices, holes, normal, points)
+    for face in faces:
         low = 0
         high = 0
 
-        for ring in rings:
+        for ring in face.rings:
             for key in ring:
                 low = min(low, _section_sign(distance[key]))
                 high = max(high, _section_sign(distance[key]))
 
         _section_edges(
-            rings, distance, (1 if low < 0 else 0) | (2 if high > 0 else 0), edges
+            face.rings, distance, (1 if low < 0 else 0) | (2 if high > 0 else 0), edges
         )
-        direction = axis.cross(normal)
+        direction = axis.cross(face.normal)
 
         if low == 0 or high == 0 or not direction.normalize_self():
             continue
 
-        events = _section_events(rings, distance, points, direction, found)
+        events = _section_events(face.rings, distance, points, direction, found)
 
         for i in range(0, len(events) - 1, 2):
             _section_link(links, events[i], events[i + 1])
@@ -2339,6 +2376,59 @@ def _section_polylines(
         section.append(Polyline(open_points))
 
     return section
+
+
+def _section_points(vertex: dict[int, VertexData]) -> dict[int, Point]:
+    """Vertex positions by key."""
+
+    points = {}
+
+    for key, data in vertex.items():
+        points[key] = data.position()
+
+    return points
+
+
+def _section_level(
+    faces: list[_SectionFace],
+    points: dict[int, Point],
+    tolerance: float,
+    plane: Plane,
+) -> list[Polyline]:
+    """Section of the given faces by one plane, the plane distance of every ring vertex snapped to zero within tolerance."""
+
+    distance = {}
+
+    for face in faces:
+        for ring in face.rings:
+            for key in ring:
+                offset = (points[key] - plane.origin).dot(plane.z_axis)
+                distance[key] = 0.0 if abs(offset) <= tolerance else offset
+
+    found = {}
+    links = _section_links(faces, distance, points, plane.z_axis, found)
+    closed, opened = _section_chains(links)
+
+    return _section_polylines(closed, opened, found, plane)
+
+
+def _section_all(faces: list[_SectionFace]) -> list[_SectionFace]:
+    """Every section face."""
+    return list(faces)
+
+
+def _section_span(face: _SectionFace, height: dict[int, float]) -> tuple[float, float]:
+    """Lowest and highest plane height of the ring vertices of a face."""
+
+    low = math.inf
+    high = -math.inf
+
+    for ring in face.rings:
+        for key in ring:
+            low = min(low, height[key])
+            high = max(high, height[key])
+
+    return (low, high)
 
 
 _ARRANGEMENT_PRECISION = 0.1  # Vertex weld of from_lines as a share of the tolerance.
@@ -2589,6 +2679,402 @@ def _offset_naked_edges(mesh: "Mesh") -> list[tuple[int, int]]:
             edges.append((edge[1], edge[0]))
 
     return edges
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Triangles
+# ═══════════════════════════════════════════════════════════════════════════
+def _triangle_keeps(a: Point, b: Point, c: Point, normal: Vector) -> bool:
+    """Whether triangle abc is not degenerate and winds the way normal points."""
+    return (b - a).cross(c - a).dot(normal) > 0.0
+
+
+def _fan_keeps(points: list[Point], normal: Vector) -> bool:
+    """Whether every triangle of the fan from corner 0 keeps the orientation."""
+
+    for i in range(1, len(points) - 1):
+        if not _triangle_keeps(points[0], points[i], points[i + 1], normal):
+            return False
+
+    return True
+
+
+def _quad_triangles(
+    keys: list[int], points: list[Point], normal: Vector, diagonal: QuadDiagonal
+) -> list[list[int]]:
+    """The two triangles of a quad: the chosen diagonal, or the shortest one whose triangles keep the orientation."""
+
+    split02 = [[keys[0], keys[1], keys[2]], [keys[0], keys[2], keys[3]]]
+    split13 = [[keys[0], keys[1], keys[3]], [keys[1], keys[2], keys[3]]]
+
+    if diagonal == QuadDiagonal.DIAGONAL02:
+        return split02
+
+    if diagonal == QuadDiagonal.DIAGONAL13:
+        return split13
+
+    valid02 = _triangle_keeps(
+        points[0], points[1], points[2], normal
+    ) and _triangle_keeps(points[0], points[2], points[3], normal)
+    valid13 = _triangle_keeps(
+        points[0], points[1], points[3], normal
+    ) and _triangle_keeps(points[1], points[2], points[3], normal)
+    length02 = (points[2] - points[0]).magnitude_squared()
+    length13 = (points[3] - points[1]).magnitude_squared()
+
+    if valid13 and (not valid02 or length13 < length02):
+        return split13
+
+    return split02
+
+
+def _fan_triangles(keys: list[int]) -> list[list[int]]:
+    """The fan of a ring from corner 0."""
+
+    triangles = []
+
+    for i in range(1, len(keys) - 1):
+        triangles.append([keys[0], keys[i], keys[i + 1]])
+
+    return triangles
+
+
+def _polygon_triangles(
+    keys: list[int], points: list[Point], normal: Vector
+) -> list[list[int]]:
+    """The triangles of an n-gon: the fan from corner 0 when it keeps the orientation, else a planar CDT turned to the normal."""
+
+    if _fan_keeps(points, normal):
+        return _fan_triangles(keys)
+
+    triangles = []
+
+    for t in _planar_cdt(points):
+        if _triangle_keeps(points[t[0]], points[t[1]], points[t[2]], normal):
+            triangles.append([keys[t[0]], keys[t[1]], keys[t[2]]])
+        else:
+            triangles.append([keys[t[0]], keys[t[2]], keys[t[1]]])
+
+    if len(triangles) == 0:
+        return _fan_triangles(keys)
+
+    return triangles
+
+
+def _triangulate_faces(mesh: Mesh) -> None:
+    """Store face_triangles for every face whose fan from corner 0 flips or degenerates."""
+
+    for fk in mesh.faces():
+        keys = mesh.face[fk]
+
+        if len(keys) < 4 or fk in mesh.get_triangulation():
+            continue
+
+        points = mesh.face_points(fk)
+
+        if _fan_keeps(points, _newell_normal(points)):
+            continue
+
+        triangles = mesh.face_triangles(fk)
+
+        if triangles != _fan_triangles(keys):
+            mesh.set_face_triangulation(fk, triangles)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Signed distance
+# ═══════════════════════════════════════════════════════════════════════════
+_SIGNED_DISTANCE_BLOCK = 16384  # Points one signed_distance batch takes at a time.
+
+
+class _Pseudonormals:
+    """Unit normal of each cached triangle and the angle-weighted pseudonormals of its edges and corners (Baerentzen and Aanaes)."""
+
+    def __init__(self, faces: np.ndarray, edges: np.ndarray, vertices: np.ndarray):
+        """Construct from the three arrays."""
+
+        self.faces = faces  # Unit normal per triangle.
+        self.edges = edges  # Normal sum of edge k (ab, bc, ca) of triangle t at [t, k].
+        self.vertices = vertices  # Angle-weighted normal sum per vertex.
+
+
+class _ClosestFeature:
+    """Closest features of many queries: squared distance, triangle, closest point and feature code."""
+
+    def __init__(self, count: int):
+        """Construct with no feature found for count queries."""
+
+        self.squared = np.full(count, math.inf)  # Squared distance.
+        self.triangle = np.full(count, -1, dtype=np.int64)  # Cached triangle id.
+        self.point = np.zeros((count, 3))  # Closest point.
+        self.feature = np.zeros(
+            count, dtype=np.int64
+        )  # 0 inside, 1..3 corners a b c, 4..6 edges ab bc ca.
+
+
+class _SignedDistanceInput:
+    """Mesh data every signed_distance query reads."""
+
+    def __init__(self):
+        """Construct empty."""
+
+        self.centers = np.zeros((0, 3))  # Box center per tree node.
+        self.halves = np.zeros((0, 3))  # Box half size per tree node.
+        self.rights = np.zeros(0, dtype=np.int64)  # Right child per tree node.
+        self.objects = np.zeros(0, dtype=np.int64)  # Triangle id per leaf, -1 inside.
+        self.face_subidx = np.zeros(0, dtype=np.int64)  # Face index per triangle.
+        self.face_keys = np.zeros(0, dtype=np.int64)  # Face keys by face index.
+        self.xyz = np.zeros((0, 3))  # Vertex coordinates by index.
+        self.triangles = np.zeros(
+            (0, 3), dtype=np.int64
+        )  # Vertex indices per triangle.
+        self.normals = None  # Pseudonormals of the triangles.
+        self.closed = False  # Whether the sign applies.
+
+
+def _sd_dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Row dot products."""
+    return a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] + a[:, 2] * b[:, 2]
+
+
+def _sd_cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Row cross products."""
+
+    x = a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1]
+    y = a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2]
+    z = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+
+    return np.stack((x, y, z), axis=1)
+
+
+def _sd_along(a: np.ndarray, d: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """Rows a + d * t."""
+    return a + d * t[:, None]
+
+
+def _sd_unit(v: np.ndarray) -> np.ndarray:
+    """Unit rows of v, zero where v is zero."""
+
+    length = np.sqrt(_sd_dot(v, v))
+    zero = length == 0.0
+    safe = np.where(zero, 1.0, length)
+
+    return np.where(zero[:, None], 0.0, v / safe[:, None])
+
+
+def _sd_triangle_closest(
+    p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Closest points on triangles abc to p and their features (Ericson, Real-Time Collision Detection 5.1.5)."""
+
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = _sd_dot(ab, ap)
+    d2 = _sd_dot(ac, ap)
+    bp = p - b
+    d3 = _sd_dot(ab, bp)
+    d4 = _sd_dot(ac, bp)
+    vc = d1 * d4 - d3 * d2
+    cp = p - c
+    d5 = _sd_dot(ab, cp)
+    d6 = _sd_dot(ac, cp)
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        denom = 1.0 / (va + vb + vc)
+        point = _sd_along(_sd_along(a, ab, vb * denom), ac, vc * denom)
+        cases = [
+            (1, (d1 <= 0.0) & (d2 <= 0.0), a),
+            (2, (d3 >= 0.0) & (d4 <= d3), b),
+            (
+                4,
+                (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0),
+                _sd_along(a, ab, d1 / (d1 - d3)),
+            ),
+            (3, (d6 >= 0.0) & (d5 <= d6), c),
+            (
+                6,
+                (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0),
+                _sd_along(a, ac, d2 / (d2 - d6)),
+            ),
+            (
+                5,
+                (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0),
+                _sd_along(b, c - b, (d4 - d3) / ((d4 - d3) + (d5 - d6))),
+            ),
+        ]
+
+    feature = np.zeros(len(p), dtype=np.int64)
+
+    for code, mask, value in reversed(cases):
+        point = np.where(mask[:, None], value, point)
+        feature = np.where(mask, code, feature)
+
+    return point, feature
+
+
+def _sd_box_squared(
+    data: _SignedDistanceInput, nodes: np.ndarray, p: np.ndarray
+) -> np.ndarray:
+    """Squared distances from the points p to the boxes of nodes, zero inside."""
+
+    center = data.centers[nodes]
+    half = data.halves[nodes]
+    dx = np.maximum(0.0, np.abs(p[:, 0] - center[:, 0]) - half[:, 0])
+    dy = np.maximum(0.0, np.abs(p[:, 1] - center[:, 1]) - half[:, 1])
+    dz = np.maximum(0.0, np.abs(p[:, 2] - center[:, 2]) - half[:, 2])
+
+    return dx * dx + dy * dy + dz * dz
+
+
+def _sd_pseudonormals(xyz: np.ndarray, triangles: np.ndarray) -> _Pseudonormals:
+    """Pseudonormals of the cached triangles, summed corner by corner over the triangles in id order."""
+
+    count = len(triangles)
+    ab = xyz[triangles[:, 1]] - xyz[triangles[:, 0]]
+    ac = xyz[triangles[:, 2]] - xyz[triangles[:, 0]]
+    faces = _sd_unit(_sd_cross(ab, ac))
+    vertices = np.zeros((len(xyz), 3))
+    keys = []
+
+    for k in range(3):
+        i = triangles[:, k]
+        j = triangles[:, (k + 1) % 3]
+        e1 = xyz[j] - xyz[i]
+        e2 = xyz[triangles[:, (k + 2) % 3]] - xyz[i]
+        e1xe2 = _sd_cross(e1, e2)
+        angle = np.arctan2(np.sqrt(_sd_dot(e1xe2, e1xe2)), _sd_dot(e1, e2))
+        np.add.at(vertices, i, faces * angle[:, None])
+        keys.append(np.minimum(i, j) * len(xyz) + np.maximum(i, j))
+
+    unique, inverse = np.unique(np.concatenate(keys), return_inverse=True)
+    sums = np.zeros((len(unique), 3))
+    np.add.at(sums, inverse, np.concatenate((faces, faces, faces)))
+    edges = sums[inverse.reshape(3, count).T]
+
+    return _Pseudonormals(faces, edges, vertices)
+
+
+def _sd_update(
+    best: _ClosestFeature,
+    data: _SignedDistanceInput,
+    p: np.ndarray,
+    queries: np.ndarray,
+    triangle: np.ndarray,
+) -> None:
+    """Keep the lexicographic minimum (squared, triangle) of each query over the given query and triangle pairs."""
+
+    if len(queries) == 0:
+        return
+
+    t = data.triangles[triangle]
+    q = p[queries]
+    point, feature = _sd_triangle_closest(
+        q, data.xyz[t[:, 0]], data.xyz[t[:, 1]], data.xyz[t[:, 2]]
+    )
+    d = q - point
+    squared = d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1] + d[:, 2] * d[:, 2]
+    order = np.lexsort((triangle, squared, queries))
+    ranked = queries[order]
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = ranked[1:] != ranked[:-1]
+    pick = order[first]
+    rows = queries[pick]
+    better = (squared[pick] < best.squared[rows]) | (
+        (squared[pick] == best.squared[rows]) & (triangle[pick] < best.triangle[rows])
+    )
+    pick = pick[better]
+    rows = rows[better]
+    best.squared[rows] = squared[pick]
+    best.triangle[rows] = triangle[pick]
+    best.point[rows] = point[pick]
+    best.feature[rows] = feature[pick]
+
+
+def _sd_closest(p: np.ndarray, data: _SignedDistanceInput) -> _ClosestFeature:
+    """Closest features of the points p among the cached triangles, the lowest triangle id on a tie."""
+
+    best = _ClosestFeature(len(p))
+    queries = np.arange(len(p))
+    nodes = np.zeros(len(p), dtype=np.int64)
+
+    for _ in range(len(data.objects)):
+        inner = np.nonzero(data.objects[nodes] < 0)[0]
+
+        if len(inner) == 0:
+            break
+
+        left = nodes[inner] + 1
+        right = data.rights[nodes[inner]]
+        ld = _sd_box_squared(data, left, p[inner])
+        rd = _sd_box_squared(data, right, p[inner])
+        nodes[inner] = np.where(ld <= rd, left, right)
+
+    _sd_update(best, data, p, queries, data.objects[nodes])
+    nodes = np.zeros(len(p), dtype=np.int64)
+
+    for _ in range(len(data.objects)):
+        if len(queries) == 0:
+            break
+
+        keep = _sd_box_squared(data, nodes, p[queries]) <= best.squared[queries]
+        queries = queries[keep]
+        nodes = nodes[keep]
+        leaf = data.objects[nodes] >= 0
+        _sd_update(best, data, p, queries[leaf], data.objects[nodes[leaf]])
+        inner = queries[~leaf]
+        parents = nodes[~leaf]
+        queries = np.concatenate((inner, inner))
+        nodes = np.concatenate((parents + 1, data.rights[parents]))
+
+    return best
+
+
+def _sd_feature_normal(
+    data: _SignedDistanceInput, closest: _ClosestFeature
+) -> np.ndarray:
+    """Pseudonormal of the feature each closest point lies on."""
+
+    normal = data.normals.faces[closest.triangle]
+    corner = np.nonzero((closest.feature >= 1) & (closest.feature <= 3))[0]
+    edge = np.nonzero(closest.feature >= 4)[0]
+    vertex = data.triangles[closest.triangle[corner], closest.feature[corner] - 1]
+    normal[corner] = data.normals.vertices[vertex]
+    normal[edge] = data.normals.edges[closest.triangle[edge], closest.feature[edge] - 4]
+
+    return normal
+
+
+def _sd_block(
+    b: int, xyz: np.ndarray, data: _SignedDistanceInput, result: Mesh.SignedDistance
+) -> None:
+    """Signed distance of the points of block b into result, negative inside when closed."""
+
+    end = min(len(xyz), (b + 1) * _SIGNED_DISTANCE_BLOCK)
+    p = xyz[b * _SIGNED_DISTANCE_BLOCK : end]
+    closest = _sd_closest(p, data)
+    side = _sd_dot(p - closest.point, _sd_feature_normal(data, closest))
+    distances = np.sqrt(closest.squared)
+
+    if data.closed:
+        distances = np.where(side < 0.0, -distances, distances)
+
+    result.distances[b * _SIGNED_DISTANCE_BLOCK : end] = distances.tolist()
+
+    if len(result.points) == 0:
+        return
+
+    faces = data.face_keys[data.face_subidx[closest.triangle]]
+
+    for i in range(len(p)):
+        result.points[b * _SIGNED_DISTANCE_BLOCK + i] = Point(
+            float(closest.point[i, 0]),
+            float(closest.point[i, 1]),
+            float(closest.point[i, 2]),
+        )
+        result.faces[b * _SIGNED_DISTANCE_BLOCK + i] = int(faces[i])
 
 
 class Mesh:
@@ -5505,34 +5991,61 @@ class Mesh:
     # ═══════════════════════════════════════════════════════════════════════════
     # Triangle BVH
     # ═══════════════════════════════════════════════════════════════════════════
-    def _triangle_tasks(
-        self, faces: list[list[int]]
-    ) -> list[tuple[int, int, int, int, int]]:
-        """Every triangle of the mesh: the stored triangulation of an n-gon, a fan from vertex 0 otherwise."""
+    def face_triangles(
+        self, face_key: int, diagonal: QuadDiagonal = QuadDiagonal.SHORTEST
+    ) -> list[list[int]] | None:
+        """Return the triangles of a face: its stored triangulation, a quad split by diagonal, a fan that keeps the orientation, else a planar CDT."""
+
+        keys = self.face.get(face_key)
+
+        if keys is None:
+            return None
+
+        stored = self.triangulation.get(face_key)
+
+        if stored is not None:
+            triangles = []
+
+            for t in stored:
+                triangles.append([t[0], t[1], t[2]])
+
+            return triangles
+
+        if len(keys) < 4:
+            return _fan_triangles(keys)
+
+        points = []
+
+        for key in keys:
+            points.append(self.vertex[key].position())
+
+        normal = _newell_normal(points)
+
+        if len(keys) == 4:
+            return _quad_triangles(keys, points, normal, diagonal)
+
+        return _polygon_triangles(keys, points, normal)
+
+    def _triangle_tasks(self) -> list[tuple[int, int, int, int, int]]:
+        """Every triangle of the mesh by face_triangles, faces in key order."""
 
         vkey_to_idx = self.vertex_index()
         face_keys = self.faces()
         tasks = []
 
-        for fi in range(len(faces)):
-            fv = faces[fi]
+        for fi in range(len(face_keys)):
+            triangles = self.face_triangles(face_keys[fi])
 
-            if len(fv) < 3:
-                continue
-
-            tris = self.triangulation.get(face_keys[fi]) if len(fv) >= 5 else None
-
-            if tris is not None:
-                for j in range(len(tris)):
-                    t = tris[j]
-                    tasks.append(
-                        (vkey_to_idx[t[0]], vkey_to_idx[t[1]], vkey_to_idx[t[2]], fi, j)
+            for j in range(len(triangles)):
+                tasks.append(
+                    (
+                        vkey_to_idx[triangles[j][0]],
+                        vkey_to_idx[triangles[j][1]],
+                        vkey_to_idx[triangles[j][2]],
+                        fi,
+                        j,
                     )
-
-                continue
-
-            for j in range(1, len(fv) - 1):
-                tasks.append((fv[0], fv[j], fv[j + 1], fi, j))
+                )
 
         return tasks
 
@@ -5576,9 +6089,9 @@ class Mesh:
             return
 
         self.clear_triangle_bvh()
-        vertices, faces = self.to_vertices_and_faces()
+        vertices = self.to_vertices_and_faces()[0]
         self._vertices_cache = vertices
-        tasks = self._triangle_tasks(faces)
+        tasks = self._triangle_tasks()
 
         for i0, i1, i2, face_idx, sub_idx in tasks:
             self._triangle_aabbs_cache.append(
@@ -5673,6 +6186,88 @@ class Mesh:
     def get_cached_aabb_tree(self) -> Optional["SpatialAABBTree"]:
         """Return the cached triangle AABB tree, nullptr before build_triangle_aabb_tree."""
         return self._triangle_aabb_tree
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # Signed distance
+    # ═══════════════════════════════════════════════════════════════════════════
+    class SignedDistance:
+        """Distances of many points with their closest points and face keys."""
+
+        def __init__(
+            self, distances: list[float], points: list[Point], faces: list[int]
+        ):
+            """Construct from the three lists."""
+
+            self.distances = (
+                distances  # Distance per point, negative inside a closed mesh.
+            )
+            self.points = points  # Closest point per point, empty unless asked.
+            self.faces = faces  # Face key of each closest point, empty unless asked.
+
+    def signed_distance(
+        self, points: list[Point], with_closest: bool = False, parallel: bool = False
+    ) -> Mesh.SignedDistance:
+        """Return the distance of each point to the triangulated faces, negative inside a closed outward-wound mesh and unsigned for an open one; parallel is accepted for parity."""
+
+        result = Mesh.SignedDistance([math.inf] * len(points), [], [])
+
+        if with_closest:
+            for _ in range(len(points)):
+                result.points.append(Point(0.0, 0.0, 0.0))
+                result.faces.append(0)
+
+        self.build_triangle_aabb_tree()
+        tree = self._triangle_aabb_tree
+
+        if tree is None or tree.empty():
+            return result
+
+        data = _SignedDistanceInput()
+        centers = []
+        halves = []
+        rights = []
+        objects = []
+
+        for node in tree.nodes:
+            centers.append((node.aabb.cx, node.aabb.cy, node.aabb.cz))
+            halves.append((node.aabb.hx, node.aabb.hy, node.aabb.hz))
+            rights.append(node.right)
+            objects.append(node.object_id)
+
+        data.centers = np.array(centers, dtype=float)
+        data.halves = np.array(halves, dtype=float)
+        data.rights = np.array(rights, dtype=np.int64)
+        data.objects = np.array(objects, dtype=np.int64)
+        face_subidx = []
+
+        for face_idx, _ in self._triangle_face_subidx_cache:
+            face_subidx.append(face_idx)
+
+        data.face_subidx = np.array(face_subidx, dtype=np.int64)
+        data.face_keys = np.array(self.faces(), dtype=np.int64)
+        data.closed = self.is_closed()
+        coordinates = []
+
+        for p in self._vertices_cache:
+            coordinates.append((p[0], p[1], p[2]))
+
+        data.xyz = np.array(coordinates, dtype=float).reshape(-1, 3)
+        data.triangles = np.array(self._triangle_indices_cache, dtype=np.int64).reshape(
+            -1, 3
+        )
+        data.normals = _sd_pseudonormals(data.xyz, data.triangles)
+        flat = []
+
+        for p in points:
+            flat.append((p[0], p[1], p[2]))
+
+        xyz = np.array(flat, dtype=float).reshape(-1, 3)
+        blocks = (len(points) + _SIGNED_DISTANCE_BLOCK - 1) // _SIGNED_DISTANCE_BLOCK
+
+        for b in range(blocks):
+            _sd_block(b, xyz, data, result)
+
+        return result
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Transformation
@@ -5775,25 +6370,92 @@ class Mesh:
     def section_by_plane(self, plane: Plane) -> list[Polyline]:
         """Return where the plane cuts the faces crossing it: closed loops first, outer loops counter-clockwise about the plane normal and holes clockwise, then the open chains of an open surface; faces lying in the plane are skipped; empty when the mesh does not cross the plane."""
 
-        points = {}
+        points = _section_points(self.vertex)
+        faces = _section_faces(self.faces(), self.face, self.face_holes, points)
 
-        for key, data in self.vertex.items():
-            points[key] = data.position()
+        return _section_level(
+            _section_all(faces), points, _cut_tolerance(points), plane
+        )
 
+    def sections_by_planes(self, planes: list[Plane]) -> list[list[Polyline]]:
+        """Return section_by_plane of every plane, the face rings and normals computed once."""
+
+        points = _section_points(self.vertex)
+        faces = _section_faces(self.faces(), self.face, self.face_holes, points)
+        all_faces = _section_all(faces)
         tolerance = _cut_tolerance(points)
-        distance = {}
+        sections = []
+
+        for plane in planes:
+            sections.append(_section_level(all_faces, points, tolerance, plane))
+
+        return sections
+
+    def sections_by_parallel_planes(
+        self, plane: Plane, offsets: list[float]
+    ) -> list[list[Polyline]]:
+        """Return section_by_plane of plane moved along its normal by each offset, faces sorted by height once and swept level by level."""
+
+        points = _section_points(self.vertex)
+        faces = _section_faces(self.faces(), self.face, self.face_holes, points)
+        tolerance = _cut_tolerance(points)
+        axis = Vector(plane.z_axis[0], plane.z_axis[1], plane.z_axis[2])
+        height = {}
+        reach = Vector(plane.origin[0], plane.origin[1], plane.origin[2]).magnitude()
+        sections = []
+
+        for _ in range(len(offsets)):
+            sections.append([])
+
+        if not axis.normalize_self():
+            return sections
 
         for key, point in points.items():
-            offset = (point - plane.origin).dot(plane.z_axis)
-            distance[key] = 0.0 if abs(offset) <= tolerance else offset
+            arm = point - plane.origin
+            height[key] = arm.dot(axis)
+            reach = max(reach, arm.magnitude())
 
-        found = {}
-        links = _section_links(
-            self.face, self.face_holes, distance, points, plane.z_axis, found
-        )
-        closed, opened = _section_chains(links)
+        starts = []
+        ends = []
 
-        return _section_polylines(closed, opened, found, plane)
+        for f in range(len(faces)):
+            span = _section_span(faces[f], height)
+            starts.append((span[0], f))
+            ends.append(span[1])
+
+        levels = []
+
+        for k in range(len(offsets)):
+            levels.append((offsets[k], k))
+            reach = max(reach, abs(offsets[k]))
+
+        starts.sort()
+        levels.sort()
+        margin = tolerance + 1e-12 * reach
+        active = set()
+        next_start = 0
+
+        for level in levels:
+            while (
+                next_start < len(starts) and starts[next_start][0] <= level[0] + margin
+            ):
+                active.add(starts[next_start][1])
+                next_start += 1
+
+            crossing = []
+
+            for f in sorted(active):
+                if ends[f] < level[0] - margin:
+                    active.discard(f)
+                    continue
+
+                crossing.append(faces[f])
+
+            sections[level[1]] = _section_level(
+                crossing, points, tolerance, plane.translate_by_normal(level[0])
+            )
+
+        return sections
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Offset
@@ -6453,6 +7115,8 @@ class Mesh:
 
         if mesh.face:
             mesh._max_face = max(mesh.face.keys()) + 1
+
+        _triangulate_faces(mesh)
 
         return mesh
 
