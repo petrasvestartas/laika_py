@@ -5680,10 +5680,19 @@ class Mesh:
     def transform(self, xf: "Xform") -> bool:
         """Transform every vertex in place and drop the triangle caches; always true."""
 
+        coords = []
+
         for vdata in self.vertex.values():
-            point = vdata.position()
-            point.transform(xf)
-            vdata.set_position(point)
+            coords.extend((vdata.x, vdata.y, vdata.z))
+
+        xf.transform_points(coords)
+        i = 0
+
+        for vdata in self.vertex.values():
+            vdata.x = coords[i]
+            vdata.y = coords[i + 1]
+            vdata.z = coords[i + 2]
+            i += 3
 
         self.clear_triangle_bvh()
 

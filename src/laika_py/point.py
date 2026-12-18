@@ -199,11 +199,11 @@ class Point:
         z = self._z
         m = xform.m
         w = m[3] * x + m[7] * y + m[11] * z + m[15]
-        w_inv = 1.0 / w if abs(w) > 1e-10 else 1.0
+        d = 1.0 if abs(w) < Tolerance.ZERO_TOLERANCE else w
 
-        self._x = (m[0] * x + m[4] * y + m[8] * z + m[12]) * w_inv
-        self._y = (m[1] * x + m[5] * y + m[9] * z + m[13]) * w_inv
-        self._z = (m[2] * x + m[6] * y + m[10] * z + m[14]) * w_inv
+        self._x = (m[0] * x + m[4] * y + m[8] * z + m[12]) / d
+        self._y = (m[1] * x + m[5] * y + m[9] * z + m[13]) / d
+        self._z = (m[2] * x + m[6] * y + m[10] * z + m[14]) / d
 
     def transformed(self, xform: Xform) -> Point:
         """Return a transformed copy."""

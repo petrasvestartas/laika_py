@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 import json
 import math
 import uuid
+import numpy as np
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -13,7 +14,10 @@ if TYPE_CHECKING:
     from .proto import xform_pb2
 
 from .tolerance import TO_RADIANS
+from .tolerance import Tolerance
 from .vector import Vector
+
+NUMPY_MIN_POINTS = 192  # Measured batch size from which NumPy beats the pure loop, list conversion included.
 
 
 class Xform:
@@ -724,7 +728,7 @@ class Xform:
         z = self.m[2] * p[0] + self.m[6] * p[1] + self.m[10] * p[2] + self.m[14]
         w = self.m[3] * p[0] + self.m[7] * p[1] + self.m[11] * p[2] + self.m[15]
 
-        if abs(w) < 1e-12:
+        if abs(w) < Tolerance.ZERO_TOLERANCE:
             return Point(x, y, z)
 
         return Point(x / w, y / w, z / w)
@@ -737,6 +741,126 @@ class Xform:
         z = self.m[2] * v[0] + self.m[6] * v[1] + self.m[10] * v[2]
 
         return Vector(x, y, z)
+
+    def transform_points(self, coords: list[float]) -> None:
+        """Transform a flat [x, y, z, ...] point buffer in place, dividing by w when projective."""
+
+        m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15 = self.m
+        n = len(coords) - len(coords) % 3
+        affine = m3 == 0.0 and m7 == 0.0 and m11 == 0.0 and m15 == 1.0
+
+        if n >= 3 * NUMPY_MIN_POINTS:
+            a = np.fromiter(coords, np.float64, n)
+            x = a[0::3]
+            y = a[1::3]
+            z = a[2::3]
+            out = np.empty(n)
+            out[0::3] = m0 * x + m4 * y + m8 * z + m12
+            out[1::3] = m1 * x + m5 * y + m9 * z + m13
+            out[2::3] = m2 * x + m6 * y + m10 * z + m14
+            if not affine:
+                w = m3 * x + m7 * y + m11 * z + m15
+                xyz = out.reshape(-1, 3)
+                xyz /= np.where(np.abs(w) < Tolerance.ZERO_TOLERANCE, 1.0, w)[:, None]
+            coords[:n] = out.tolist()
+            return
+
+        if affine:
+            for i in range(0, n, 3):
+                x = coords[i]
+                y = coords[i + 1]
+                z = coords[i + 2]
+                coords[i] = m0 * x + m4 * y + m8 * z + m12
+                coords[i + 1] = m1 * x + m5 * y + m9 * z + m13
+                coords[i + 2] = m2 * x + m6 * y + m10 * z + m14
+            return
+
+        for i in range(0, n, 3):
+            x = coords[i]
+            y = coords[i + 1]
+            z = coords[i + 2]
+            w = m3 * x + m7 * y + m11 * z + m15
+            d = 1.0 if abs(w) < Tolerance.ZERO_TOLERANCE else w
+            coords[i] = (m0 * x + m4 * y + m8 * z + m12) / d
+            coords[i + 1] = (m1 * x + m5 * y + m9 * z + m13) / d
+            coords[i + 2] = (m2 * x + m6 * y + m10 * z + m14) / d
+
+    def transform_vectors(self, coords: list[float]) -> None:
+        """Transform a flat [x, y, z, ...] vector buffer in place with rotation and scale only."""
+
+        m0, m1, m2, _, m4, m5, m6, _, m8, m9, m10, _, _, _, _, _ = self.m
+        n = len(coords) - len(coords) % 3
+
+        if n >= 3 * NUMPY_MIN_POINTS:
+            a = np.fromiter(coords, np.float64, n)
+            x = a[0::3]
+            y = a[1::3]
+            z = a[2::3]
+            out = np.empty(n)
+            out[0::3] = m0 * x + m4 * y + m8 * z
+            out[1::3] = m1 * x + m5 * y + m9 * z
+            out[2::3] = m2 * x + m6 * y + m10 * z
+            coords[:n] = out.tolist()
+            return
+
+        for i in range(0, n, 3):
+            x = coords[i]
+            y = coords[i + 1]
+            z = coords[i + 2]
+            coords[i] = m0 * x + m4 * y + m8 * z
+            coords[i + 1] = m1 * x + m5 * y + m9 * z
+            coords[i + 2] = m2 * x + m6 * y + m10 * z
+
+    def transform_normals(self, coords: list[float]) -> None:
+        """Transform a flat [x, y, z, ...] normal buffer in place by the inverse transpose and unitize."""
+
+        # Cofactor matrix of the linear part: det * inverse transpose, sign-corrected so mirrors keep orientation.
+        m = self.m
+        c00 = m[5] * m[10] - m[9] * m[6]
+        c01 = m[9] * m[2] - m[1] * m[10]
+        c02 = m[1] * m[6] - m[5] * m[2]
+        c10 = m[8] * m[6] - m[4] * m[10]
+        c11 = m[0] * m[10] - m[8] * m[2]
+        c12 = m[4] * m[2] - m[0] * m[6]
+        c20 = m[4] * m[9] - m[8] * m[5]
+        c21 = m[8] * m[1] - m[0] * m[9]
+        c22 = m[0] * m[5] - m[4] * m[1]
+        s = -1.0 if m[0] * c00 + m[4] * c01 + m[8] * c02 < 0.0 else 1.0
+        n = len(coords) - len(coords) % 3
+
+        if n >= 3 * NUMPY_MIN_POINTS:
+            a = np.fromiter(coords, np.float64, n)
+            x = s * (c00 * a[0::3] + c01 * a[1::3] + c02 * a[2::3])
+            y = s * (c10 * a[0::3] + c11 * a[1::3] + c12 * a[2::3])
+            z = s * (c20 * a[0::3] + c21 * a[1::3] + c22 * a[2::3])
+            length = np.sqrt(x * x + y * y + z * z)
+            d = np.where(length > 0.0, length, 1.0)
+            out = np.empty(n)
+            out[0::3] = x / d
+            out[1::3] = y / d
+            out[2::3] = z / d
+            coords[:n] = out.tolist()
+            return
+
+        for i in range(0, n, 3):
+            x = s * (c00 * coords[i] + c01 * coords[i + 1] + c02 * coords[i + 2])
+            y = s * (c10 * coords[i] + c11 * coords[i + 1] + c12 * coords[i + 2])
+            z = s * (c20 * coords[i] + c21 * coords[i + 1] + c22 * coords[i + 2])
+            length = math.sqrt(x * x + y * y + z * z)
+            d = length if length > 0.0 else 1.0
+            coords[i] = x / d
+            coords[i + 1] = y / d
+            coords[i + 2] = z / d
+
+    @staticmethod
+    def world_to_frame_points(frame: Plane, coords: list[float]) -> None:
+        """Map a flat [x, y, z, ...] world point buffer in place to coordinates in the frame."""
+        Xform.world_to_frame(frame.origin, frame.x_axis, frame.y_axis, frame.z_axis).transform_points(coords)
+
+    @staticmethod
+    def frame_to_world_points(frame: Plane, coords: list[float]) -> None:
+        """Map a flat [x, y, z, ...] buffer of frame coordinates in place to world points."""
+        Xform.frame_to_world(frame.origin, frame.x_axis, frame.y_axis, frame.z_axis).transform_points(coords)
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Details

@@ -208,13 +208,10 @@ class PointCloud:
     # Transformation
     # ═══════════════════════════════════════════════════════════════════════════
     def transform(self, xform: Xform) -> None:
-        """Transform points and normals in place."""
+        """Transform points in place, and normals by the inverse transpose, unitized."""
 
-        for i in range(self.point_count()):
-            self.set_point(i, self.get_point(i).transformed(xform))
-
-        for i in range(self.normal_count()):
-            self.set_normal(i, self.get_normal(i).transformed(xform))
+        xform.transform_points(self._coords)
+        xform.transform_normals(self._normals)
 
     def transformed(self, xform: Xform) -> PointCloud:
         """Return a transformed copy."""

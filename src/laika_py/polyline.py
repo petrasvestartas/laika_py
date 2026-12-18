@@ -1263,11 +1263,7 @@ class Polyline:
     # ═══════════════════════════════════════════════════════════════════════════
     def transform(self, xform: Xform) -> None:
         """Transform in place."""
-
-        for i in range(self.point_count()):
-            point = self.get_point(i)
-            point.transform(xform)
-            self.set_point(i, point)
+        xform.transform_points(self.coords)
 
     def transformed(self, xform: Xform) -> Polyline:
         """Return a transformed copy."""

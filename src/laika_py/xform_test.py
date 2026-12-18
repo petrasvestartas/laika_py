@@ -595,6 +595,142 @@ def test_xform_transform_vector():
     MINI_CHECK(TOLERANCE.is_vector_close(u, Vector.y_axis()))
 
 
+@MINI_TEST("Xform", "Transform Points")
+def test_xform_transform_points():
+    from laika_py import Xform
+    from laika_py import Point
+
+    xf = Xform.translation(10.0, 20.0, 30.0) * Xform.scale_xyz(2.0, 3.0, 4.0)
+    coords = [1.0, 1.0, 1.0, -1.0, 0.5, 2.0]
+    xf.transform_points(coords)
+
+    pr = Xform.identity()
+    pr.m[11] = -1.0
+    pr.m[15] = 0.0
+    projective = [1.0, 1.0, 2.0, 3.0, 4.0, 0.0]
+    pr.transform_points(projective)
+
+    near = Xform.identity()
+    near.m[15] = 1e-11
+    tiny = [1.0, 2.0, 3.0]
+    near.transform_points(tiny)
+    p_tiny = Point(1.0, 2.0, 3.0).transformed(near)
+    q_tiny = near.transform_point(Point(1.0, 2.0, 3.0))
+
+    many = [0.0] * 3000
+    for i in range(len(many)):
+        many[i] = 0.5 * float(i) - 400.0
+    many_affine = list(many)
+    many_projective = list(many)
+    xf.transform_points(many_affine)
+    pr.transform_points(many_projective)
+    same = True
+    for i in range(0, len(many), 3):
+        p = Point(many[i], many[i + 1], many[i + 2])
+        same = same and TOLERANCE.is_point_close(Point(many_affine[i], many_affine[i + 1], many_affine[i + 2]), xf.transform_point(p))
+        same = same and TOLERANCE.is_point_close(Point(many_projective[i], many_projective[i + 1], many_projective[i + 2]), p.transformed(pr))
+
+    empty = []
+    xf.transform_points(empty)
+
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[0], coords[1], coords[2]), Point(12.0, 23.0, 34.0)))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[3], coords[4], coords[5]), Point(8.0, 21.5, 38.0)))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(projective[0], projective[1], projective[2]), Point(-0.5, -0.5, -1.0)))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(projective[3], projective[4], projective[5]), Point(3.0, 4.0, 0.0)))
+    MINI_CHECK(tiny[0] == p_tiny[0] and tiny[1] == p_tiny[1] and tiny[2] == p_tiny[2])
+    MINI_CHECK(tiny[0] == q_tiny[0] and tiny[1] == q_tiny[1] and tiny[2] == q_tiny[2])
+    MINI_CHECK(TOLERANCE.is_close(tiny[0], 1e11))
+    MINI_CHECK(same)
+    MINI_CHECK(len(empty) == 0)
+
+
+@MINI_TEST("Xform", "Transform Vectors")
+def test_xform_transform_vectors():
+    from laika_py import Xform
+    from laika_py import Vector
+
+    xf = Xform.translation(10.0, 20.0, 30.0) * Xform.scale_xyz(2.0, 3.0, 4.0)
+    coords = [1.0, 1.0, 1.0, 0.0, -1.0, 0.5]
+    xf.transform_vectors(coords)
+    v = xf.transform_vector(Vector(0.0, -1.0, 0.5))
+
+    empty = []
+    xf.transform_vectors(empty)
+
+    MINI_CHECK(TOLERANCE.is_vector_close(Vector(coords[0], coords[1], coords[2]), Vector(2.0, 3.0, 4.0)))
+    MINI_CHECK(TOLERANCE.is_vector_close(Vector(coords[3], coords[4], coords[5]), v))
+    MINI_CHECK(len(empty) == 0)
+
+
+@MINI_TEST("Xform", "Transform Normals")
+def test_xform_transform_normals():
+    from laika_py import Xform
+    from laika_py import Vector
+
+    xf = Xform.translation(10.0, 20.0, 30.0) * Xform.scale_xyz(2.0, 1.0, 1.0)
+    coords = [1.0, 1.0, 0.0, 0.0, 0.0, 3.0]
+    xf.transform_normals(coords)
+    tangent = xf.transform_vector(Vector(1.0, -1.0, 0.0))
+    normal = Vector(coords[0], coords[1], coords[2])
+
+    mirror = Xform.scale_xyz(-1.0, 1.0, 1.0)
+    mirrored = [1.0, 0.0, 0.0]
+    mirror.transform_normals(mirrored)
+
+    empty = []
+    xf.transform_normals(empty)
+
+    MINI_CHECK(TOLERANCE.is_vector_close(normal, Vector(1.0, 2.0, 0.0).normalized()))
+    MINI_CHECK(TOLERANCE.is_close(normal.dot(tangent), 0.0))
+    MINI_CHECK(TOLERANCE.is_vector_close(Vector(coords[3], coords[4], coords[5]), Vector(0.0, 0.0, 1.0)))
+    MINI_CHECK(TOLERANCE.is_vector_close(Vector(mirrored[0], mirrored[1], mirrored[2]), Vector(-1.0, 0.0, 0.0)))
+    MINI_CHECK(len(empty) == 0)
+
+
+@MINI_TEST("Xform", "World To Frame Points")
+def test_xform_world_to_frame_points():
+    from laika_py import Xform
+    from laika_py import Point
+    from laika_py import Vector
+    from laika_py import Plane
+
+    frame = Plane(Point(1.0, 2.0, 3.0), Vector(0.0, 1.0, 0.0), Vector(0.0, 0.0, 1.0))
+    coords = [1.0, 4.0, 6.0, 1.0, 2.0, 3.0]
+    Xform.world_to_frame_points(frame, coords)
+    xf = Xform.world_to_frame(frame.origin, frame.x_axis, frame.y_axis, frame.z_axis)
+    p = Point(1.0, 4.0, 6.0).transformed(xf)
+
+    empty = []
+    Xform.world_to_frame_points(frame, empty)
+
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[0], coords[1], coords[2]), Point(2.0, 3.0, 0.0)))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[0], coords[1], coords[2]), p))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[3], coords[4], coords[5]), Point(0.0, 0.0, 0.0)))
+    MINI_CHECK(len(empty) == 0)
+
+
+@MINI_TEST("Xform", "Frame To World Points")
+def test_xform_frame_to_world_points():
+    from laika_py import Xform
+    from laika_py import Point
+    from laika_py import Vector
+    from laika_py import Plane
+
+    frame = Plane(Point(1.0, 2.0, 3.0), Vector(0.0, 1.0, 0.0), Vector(0.0, 0.0, 1.0))
+    coords = [2.0, 3.0, 0.0, 0.0, 0.0, 0.0]
+    Xform.frame_to_world_points(frame, coords)
+    roundtrip = list(coords)
+    Xform.world_to_frame_points(frame, roundtrip)
+
+    empty = []
+    Xform.frame_to_world_points(frame, empty)
+
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[0], coords[1], coords[2]), Point(1.0, 4.0, 6.0)))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(coords[3], coords[4], coords[5]), Point(1.0, 2.0, 3.0)))
+    MINI_CHECK(TOLERANCE.is_point_close(Point(roundtrip[0], roundtrip[1], roundtrip[2]), Point(2.0, 3.0, 0.0)))
+    MINI_CHECK(len(empty) == 0)
+
+
 @MINI_TEST("Xform", "Transform Geometry")
 def test_xform_transform_geometry():
     from laika_py import Xform
