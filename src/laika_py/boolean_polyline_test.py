@@ -479,6 +479,39 @@ def test_boolean_polyline_regions_orientation():
         )
 
 
+@MINI_TEST("Boolean Polyline", "Compute Union")
+def test_boolean_polyline_compute_union():
+    from laika_py import BooleanPolyline
+    from laika_py import Point
+    from laika_py import Polyline
+    from laika_py import Vector
+
+    a = Polyline.rectangle(
+        Point(0.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 2.0, 2.0
+    )
+    b = Polyline.rectangle(
+        Point(1.0, 1.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 2.0, 2.0
+    )
+    outer = Polyline.rectangle(
+        Point(0.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 10.0, 10.0
+    )
+    inner = Polyline.rectangle(
+        Point(3.0, 3.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 4.0, 4.0
+    )
+    merged = BooleanPolyline.compute_union([a, b, a])
+    frame = BooleanPolyline.compute_union([outer, inner.reversed()])
+    filled = BooleanPolyline.compute_union([outer, inner])
+    turned = BooleanPolyline.compute_union([inner.reversed()])
+
+    MINI_CHECK(len(merged) == 1)
+    MINI_CHECK(merged[0].is_closed())
+    MINI_CHECK(abs(merged[0].area() - 7.0) < 1e-6)
+    MINI_CHECK(len(frame) == 2)
+    MINI_CHECK(len(filled) == 1)
+    MINI_CHECK(abs(filled[0].area() - 100.0) < 1e-6)
+    MINI_CHECK(len(turned) == 1)
+
+
 @MINI_TEST("Boolean Polyline Open", "Horizontal Line Vs Unit Square")
 def test_boolean_polyline_open_horizontal_line_vs_unit_square():
     from laika_py import BooleanPolyline

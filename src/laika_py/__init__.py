@@ -19,6 +19,7 @@ from .line import Arrowhead
 from .instance_ref import InstanceRef
 from .interaction import Interaction
 from .interaction import InteractionUnknown
+from .polyline import OffsetJoin
 from .polyline import Polyline
 from .xform import Xform
 from .quaternion import Quaternion
@@ -88,6 +89,7 @@ __all__ = [
     "InstanceRef",
     "Interaction",
     "InteractionUnknown",
+    "OffsetJoin",
     "Polyline",
     "Xform",
     "Quaternion",

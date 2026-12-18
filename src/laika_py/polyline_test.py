@@ -1466,6 +1466,140 @@ def test_polyline_offset_sides_degenerate():
     MINI_CHECK(short_distances.point_count() == 0)
 
 
+@MINI_TEST("Polyline", "Offset")
+def test_polyline_offset():
+    from laika_py import OffsetJoin
+    from laika_py import Point
+    from laika_py import Polyline
+
+    square = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(2.0, 0.0, 0.0),
+            Point(2.0, 2.0, 0.0),
+            Point(0.0, 2.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+        ]
+    )
+    corner = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(4.0, 0.0, 0.0),
+            Point(4.0, 2.0, 0.0),
+            Point(2.0, 2.0, 0.0),
+            Point(2.0, 4.0, 0.0),
+            Point(0.0, 4.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+        ]
+    )
+    dumbbell = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(2.0, 0.0, 0.0),
+            Point(2.0, 0.75, 0.0),
+            Point(4.0, 0.75, 0.0),
+            Point(4.0, 0.0, 0.0),
+            Point(6.0, 0.0, 0.0),
+            Point(6.0, 2.0, 0.0),
+            Point(4.0, 2.0, 0.0),
+            Point(4.0, 1.25, 0.0),
+            Point(2.0, 1.25, 0.0),
+            Point(2.0, 2.0, 0.0),
+            Point(0.0, 2.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+        ]
+    )
+    path = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(4.0, 0.0, 0.0),
+            Point(4.0, 4.0, 0.0),
+        ]
+    )
+    square_miter = square.offset(1.0, OffsetJoin.MITER, 1e-3, 2.0)
+    square_round = square.offset(1.0, OffsetJoin.ROUND, 1e-3, 2.0)
+    square_bevel = square.offset(1.0, OffsetJoin.BEVEL, 1e-3, 2.0)
+    square_inset = square.offset(-0.5, OffsetJoin.MITER, 1e-3, 2.0)
+    square_gone = square.offset(-1.5, OffsetJoin.ROUND, 1e-3, 2.0)
+    corner_miter = corner.offset(1.0, OffsetJoin.MITER, 1e-3, 2.0)
+    corner_round = corner.offset(1.0, OffsetJoin.ROUND, 1e-3, 2.0)
+    corner_bevel = corner.offset(1.0, OffsetJoin.BEVEL, 1e-3, 2.0)
+    inset_miter = corner.offset(-0.5, OffsetJoin.MITER, 1e-3, 2.0)
+    inset_round = corner.offset(-0.5, OffsetJoin.ROUND, 1e-3, 2.0)
+    inset_bevel = corner.offset(-0.5, OffsetJoin.BEVEL, 1e-3, 2.0)
+    halves = dumbbell.offset(-0.5, OffsetJoin.MITER, 1e-3, 2.0)
+    band_miter = path.offset(1.0, OffsetJoin.MITER, 1e-3, 2.0)
+    band_round = path.offset(1.0, OffsetJoin.ROUND, 1e-3, 2.0)
+    band_bevel = path.offset(1.0, OffsetJoin.BEVEL, 1e-3, 2.0)
+
+    MINI_CHECK(len(square_miter) == 1)
+    MINI_CHECK(square_miter[0].point_count() == 5)
+    MINI_CHECK(square_miter[0].is_closed())
+    MINI_CHECK(TOLERANCE.is_close(square_miter[0].area(), 16.0))
+    MINI_CHECK(abs(square_round[0].area() - (12.0 + Tolerance.PI)) < 0.01)
+    MINI_CHECK(TOLERANCE.is_close(square_bevel[0].area(), 14.0))
+    MINI_CHECK(TOLERANCE.is_close(square_inset[0].area(), 1.0))
+    MINI_CHECK(len(square_gone) == 0)
+    MINI_CHECK(TOLERANCE.is_close(corner_miter[0].area(), 32.0))
+    MINI_CHECK(abs(corner_round[0].area() - (27.0 + 1.25 * Tolerance.PI)) < 0.01)
+    MINI_CHECK(TOLERANCE.is_close(corner_bevel[0].area(), 29.5))
+    MINI_CHECK(TOLERANCE.is_close(inset_miter[0].area(), 5.0))
+    MINI_CHECK(abs(inset_round[0].area() - (5.25 - Tolerance.PI / 16.0)) < 0.01)
+    MINI_CHECK(TOLERANCE.is_close(inset_bevel[0].area(), 5.125))
+    MINI_CHECK(len(halves) == 2)
+    MINI_CHECK(TOLERANCE.is_close(halves[0].area(), 1.0))
+    MINI_CHECK(TOLERANCE.is_close(halves[1].area(), 1.0))
+    MINI_CHECK(len(band_miter) == 1)
+    MINI_CHECK(TOLERANCE.is_close(band_miter[0].area(), 16.0))
+    MINI_CHECK(abs(band_round[0].area() - (15.0 + 1.25 * Tolerance.PI)) < 0.01)
+    MINI_CHECK(TOLERANCE.is_close(band_bevel[0].area(), 15.5))
+
+
+@MINI_TEST("Polyline", "Offset Regions")
+def test_polyline_offset_regions():
+    from laika_py import OffsetJoin
+    from laika_py import Plane
+    from laika_py import Point
+    from laika_py import Polyline
+    from laika_py import Vector
+
+    plane = Plane.xy_plane()
+    outer = Polyline.rectangle(
+        Point(0.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 6.0, 6.0
+    )
+    hole = Polyline.rectangle(
+        Point(2.0, 2.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 2.0, 2.0
+    )
+    same = Polyline.offset_regions([outer, hole], 0.0, OffsetJoin.MITER, 1e-3, 2.0)
+    grown = Polyline.offset_regions([outer, hole], 0.5, OffsetJoin.MITER, 1e-3, 2.0)
+    filled = Polyline.offset_regions([outer, hole], 1.5, OffsetJoin.MITER, 1e-3, 2.0)
+    shrunk = Polyline.offset_regions([outer, hole], -0.5, OffsetJoin.MITER, 1e-3, 2.0)
+    rounded = Polyline.offset_regions([outer, hole], -0.5, OffsetJoin.ROUND, 1e-3, 2.0)
+    gone = Polyline.offset_regions([outer, hole], -1.5, OffsetJoin.MITER, 1e-3, 2.0)
+    grown_area = 0.0
+    shrunk_area = 0.0
+    rounded_area = 0.0
+
+    for ring in grown:
+        grown_area += -ring.area() if ring.is_clockwise(plane) else ring.area()
+
+    for ring in shrunk:
+        shrunk_area += -ring.area() if ring.is_clockwise(plane) else ring.area()
+
+    for ring in rounded:
+        rounded_area += -ring.area() if ring.is_clockwise(plane) else ring.area()
+
+    MINI_CHECK(len(same) == 2)
+    MINI_CHECK(len(grown) == 2)
+    MINI_CHECK(TOLERANCE.is_close(grown_area, 48.0))
+    MINI_CHECK(len(filled) == 1)
+    MINI_CHECK(TOLERANCE.is_close(filled[0].area(), 81.0))
+    MINI_CHECK(len(shrunk) == 2)
+    MINI_CHECK(TOLERANCE.is_close(shrunk_area, 16.0))
+    MINI_CHECK(abs(rounded_area - (17.0 - 0.25 * Tolerance.PI)) < 0.01)
+    MINI_CHECK(len(gone) == 0)
+
+
 @MINI_TEST("Polyline", "Is Visible Round Trip")
 def test_polyline_is_visible_round_trip():
     from laika_py import Polyline
@@ -1696,6 +1830,143 @@ def test_polyline_trimmed():
     MINI_CHECK(outside.point_count() == 3)
     MINI_CHECK(TOLERANCE.is_close(outside.get_point(0)[0], -5.0))
     MINI_CHECK(TOLERANCE.is_close(outside.get_point(2)[0], 25.0))
+
+
+@MINI_TEST("Polyline", "Split By Plane")
+def test_polyline_split_by_plane():
+    from laika_py import Plane
+    from laika_py import Point
+    from laika_py import Polyline
+    from laika_py import Vector
+
+    plane = Plane.from_point_normal(Point(0.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0))
+    shifted = Plane.from_point_normal(Point(2.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0))
+    zigzag = Polyline(
+        [
+            Point(-1.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+            Point(-1.0, 2.0, 0.0),
+        ]
+    )
+    through = Polyline(
+        [
+            Point(-1.0, 0.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+        ]
+    )
+    along = Polyline(
+        [
+            Point(-1.0, 0.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+            Point(0.0, 1.0, 0.0),
+            Point(1.0, 1.0, 0.0),
+        ]
+    )
+    loop = Polyline(
+        [
+            Point(-1.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+            Point(1.0, 2.0, 0.0),
+            Point(-1.0, 2.0, 0.0),
+            Point(-1.0, 0.0, 0.0),
+        ]
+    )
+    near = Polyline(
+        [
+            Point(1.0, 0.0, 0.0),
+            Point(2.125, 1.0, 0.0),
+            Point(3.0, 1.0, 0.0),
+        ]
+    )
+    apart = Polyline(
+        [
+            Point(1.0, 0.0, 0.0),
+            Point(2.0, 0.0, 0.0),
+        ]
+    )
+    zigzag_pieces = zigzag.split_by_plane(plane)
+    through_pieces = through.split_by_plane(plane)
+    along_pieces = along.split_by_plane(plane)
+    loop_pieces = loop.split_by_plane(plane)
+    loose = near.split_by_plane(shifted, 0.125)
+    exact = near.split_by_plane(shifted, 0.0)
+    apart_pieces = apart.split_by_plane(plane)
+    length = 0.0
+
+    for piece in zigzag_pieces:
+        length += piece.length()
+
+    MINI_CHECK(len(zigzag_pieces) == 3)
+    MINI_CHECK(zigzag_pieces[1].point_count() == 3)
+    MINI_CHECK(zigzag_pieces[1].get_point(2) == Point(0.0, 1.0, 0.0))
+    MINI_CHECK(TOLERANCE.is_close(length, zigzag.length()))
+    MINI_CHECK(len(through_pieces) == 2)
+    MINI_CHECK(through_pieces[0].point_count() == 2)
+    MINI_CHECK(through_pieces[1].get_point(0) == Point(0.0, 0.0, 0.0))
+    MINI_CHECK(len(along_pieces) == 2)
+    MINI_CHECK(along_pieces[0].point_count() == 3)
+    MINI_CHECK(along_pieces[1].get_point(0) == Point(0.0, 1.0, 0.0))
+    MINI_CHECK(len(loop_pieces) == 2)
+    MINI_CHECK(loop_pieces[0].point_count() == 4)
+    MINI_CHECK(loop_pieces[0].get_point(0) == Point(0.0, 2.0, 0.0))
+    MINI_CHECK(loop_pieces[1].get_point(3) == Point(0.0, 2.0, 0.0))
+    MINI_CHECK(loose[0].get_point(1) == Point(2.125, 1.0, 0.0))
+    MINI_CHECK(exact[0].get_point(1) == Point(2.0, 8.0 / 9.0, 0.0))
+    MINI_CHECK(len(apart_pieces) == 1)
+    MINI_CHECK(apart_pieces[0] == apart)
+
+
+@MINI_TEST("Polyline", "Cut By Plane")
+def test_polyline_cut_by_plane():
+    from laika_py import Plane
+    from laika_py import Point
+    from laika_py import Polyline
+    from laika_py import Vector
+
+    plane = Plane.from_point_normal(Point(0.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0))
+    meander = Polyline(
+        [
+            Point(-1.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+            Point(1.0, 1.0, 0.0),
+            Point(-1.0, 1.0, 0.0),
+            Point(-1.0, 2.0, 0.0),
+            Point(1.0, 2.0, 0.0),
+        ]
+    )
+    loop = Polyline(
+        [
+            Point(1.0, 0.0, 0.0),
+            Point(1.0, 2.0, 0.0),
+            Point(-1.0, 2.0, 0.0),
+            Point(-1.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+        ]
+    )
+    touch = Polyline(
+        [
+            Point(-1.0, 0.0, 0.0),
+            Point(1e-10, 1.0, 0.0),
+            Point(-1.0, 2.0, 0.0),
+        ]
+    )
+    positive = meander.cut_by_plane(plane, True)
+    negative = meander.cut_by_plane(plane, False)
+    middle = meander.cut_by_plane(plane)
+    seam = loop.cut_by_plane(plane, True)
+    touched = touch.cut_by_plane(plane, True)
+
+    MINI_CHECK(positive.point_count() == 4)
+    MINI_CHECK(positive.get_point(0) == Point(0.0, 0.0, 0.0))
+    MINI_CHECK(positive.get_point(3) == Point(0.0, 1.0, 0.0))
+    MINI_CHECK(negative.point_count() == 2)
+    MINI_CHECK(negative.get_point(1) == Point(0.0, 0.0, 0.0))
+    MINI_CHECK(middle.point_count() == 4)
+    MINI_CHECK(seam.point_count() == 4)
+    MINI_CHECK(seam.get_point(0) == Point(0.0, 0.0, 0.0))
+    MINI_CHECK(seam.get_point(3) == Point(0.0, 2.0, 0.0))
+    MINI_CHECK(touched.point_count() == 0)
 
 
 @MINI_TEST("Polyline", "Trimmed Alike")
