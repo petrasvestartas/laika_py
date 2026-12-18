@@ -1,3 +1,5 @@
+import math
+
 from .mini_test import MINI_TEST
 from .mini_test import MINI_CHECK
 from .mini_test import run_all
@@ -2045,6 +2047,108 @@ def test_mesh_section_by_plane_diagonal():
     MINI_CHECK(diagonal[0].point_count() == 5)
 
 
+@MINI_TEST("Mesh", "Sections By Planes")
+def test_mesh_sections_by_planes():
+    from laika_py import Mesh
+    from laika_py import Plane
+    from laika_py import Point
+    from laika_py import Vector
+
+    box = Mesh.create_box(2.0, 2.0, 2.0)
+    planes = [
+        Plane.from_point_normal(Point(0.0, 0.0, 0.0), Vector(0.0, 0.0, 1.0)),
+        Plane.from_point_normal(Point(0.0, 0.0, 0.0), Vector(1.0, -1.0, 0.0)),
+        Plane.from_point_normal(Point(0.0, 0.0, 5.0), Vector(0.0, 0.0, 1.0)),
+        Plane.from_point_normal(Point(0.0, 0.0, 1.0), Vector(0.0, 0.0, 1.0)),
+    ]
+    sections = box.sections_by_planes(planes)
+
+    MINI_CHECK(len(sections) == 4)
+    MINI_CHECK(len(sections[0]) == 1)
+    MINI_CHECK(len(sections[2]) == 0)
+    MINI_CHECK(len(sections[3]) == 0)
+
+    for k in range(len(planes)):
+        single = box.section_by_plane(planes[k])
+        MINI_CHECK(len(sections[k]) == len(single))
+
+        for i in range(len(single)):
+            MINI_CHECK(sections[k][i] == single[i])
+
+
+@MINI_TEST("Mesh", "Sections By Parallel Planes")
+def test_mesh_sections_by_parallel_planes():
+    from laika_py import Mesh
+    from laika_py import Plane
+    from laika_py import Point
+    from laika_py import Vector
+    from laika_py import Polyline
+
+    bottom = [
+        Polyline.rectangle(
+            Point(0.0, 0.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 4.0, 4.0
+        ),
+        Polyline.rectangle(
+            Point(1.0, 1.0, 0.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 2.0, 2.0
+        ).reversed(),
+    ]
+    top = [
+        Polyline.rectangle(
+            Point(0.5, 0.0, 2.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 4.0, 4.0
+        ),
+        Polyline.rectangle(
+            Point(1.5, 1.0, 2.0), Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0), 2.0, 2.0
+        ).reversed(),
+    ]
+    tube = Mesh.loft(bottom, top)
+    plane = Plane.from_point_normal(Point(0.0, 0.0, 0.0), Vector(0.0, 0.0, 1.0))
+    offsets = [1.5, -1.0, 0.0, 0.5, 2.0, 1.0, 3.0, 0.5]
+    sections = tube.sections_by_parallel_planes(plane, offsets)
+
+    MINI_CHECK(len(sections) == len(offsets))
+    MINI_CHECK(len(sections[1]) == 0)
+    MINI_CHECK(len(sections[2]) == 0)
+    MINI_CHECK(len(sections[3]) == 2)
+    MINI_CHECK(len(sections[4]) == 0)
+    MINI_CHECK(len(sections[6]) == 0)
+
+    for k in range(len(offsets)):
+        single = tube.section_by_plane(plane.translate_by_normal(offsets[k]))
+        MINI_CHECK(len(sections[k]) == len(single))
+
+        for i in range(len(single)):
+            MINI_CHECK(sections[k][i] == single[i])
+
+    vertices = [
+        Point(0.0, 0.0, 0.0),
+        Point(2.0, 0.0, 0.0),
+        Point(2.0, 2.0, 0.0),
+        Point(0.0, 2.0, 0.0),
+        Point(0.0, 0.0, 1.0),
+        Point(2.0, 0.0, 1.0),
+        Point(2.0, 2.0, 1.0),
+        Point(0.0, 2.0, 1.0),
+        Point(0.0, 0.0, 2.0),
+        Point(2.0, 0.0, 2.0),
+        Point(2.0, 2.0, 2.0),
+        Point(0.0, 2.0, 2.0),
+    ]
+    faces = [[0, 3, 2, 1], [8, 9, 10, 11]]
+
+    for k in range(4):
+        faces.append([k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k])
+        faces.append([4 + k, 4 + (k + 1) % 4, 8 + (k + 1) % 4, 8 + k])
+
+    prism = Mesh.from_vertices_and_faces(vertices, faces)
+    rings = prism.sections_by_parallel_planes(plane, [1.0, 0.5])
+    ring = prism.section_by_plane(plane.translate_by_normal(1.0))
+
+    MINI_CHECK(len(rings[0]) == 1)
+    MINI_CHECK(rings[0][0].point_count() == 5)
+    MINI_CHECK(rings[0][0] == ring[0])
+    MINI_CHECK(len(rings[1]) == 1)
+
+
 @MINI_TEST("Mesh", "Volume Far From Origin")
 def test_mesh_volume_far_from_origin():
     from laika_py import Mesh
@@ -2176,6 +2280,44 @@ def test_mesh_protobuf_roundtrip():
 
     MINI_CHECK(len(loaded_holes.face_holes) > 0)
     MINI_CHECK(loaded_holes.face_holes[hfk] == hmesh.face_holes[hfk])
+
+
+@MINI_TEST("Mesh", "Protobuf Triangulate Faces")
+def test_mesh_protobuf_triangulate_faces():
+    from laika_py import Mesh
+    from laika_py import Point
+
+    dart = [
+        Point(0.0, 0.0, 0.0),
+        Point(4.0, 1.0, 0.0),
+        Point(0.0, 2.0, 0.0),
+        Point(0.5, 1.0, 0.0),
+    ]
+    square = [
+        Point(0.0, 0.0, 0.0),
+        Point(3.0, 0.0, 0.0),
+        Point(3.0, 1.0, 0.0),
+        Point(0.0, 1.0, 0.0),
+    ]
+    notch = [
+        Point(0.0, 0.0, 0.0),
+        Point(4.0, 0.0, 0.0),
+        Point(4.0, 4.0, 0.0),
+        Point(2.0, 1.0, 0.0),
+        Point(0.0, 4.0, 0.0),
+    ]
+    concave = Mesh.from_vertices_and_faces(dart, [[0, 1, 2, 3]])
+    convex = Mesh.from_vertices_and_faces(square, [[0, 1, 2, 3]])
+    pentagon = Mesh.from_vertices_and_faces(notch, [[0, 1, 2, 3, 4]])
+    loaded_concave = Mesh.pb_loads(concave.pb_dumps())
+    loaded_convex = Mesh.pb_loads(convex.pb_dumps())
+    loaded_pentagon = Mesh.pb_loads(pentagon.pb_dumps())
+
+    MINI_CHECK(len(concave.get_triangulation()) == 0)
+    MINI_CHECK(loaded_concave.get_triangulation()[0] == [[0, 1, 3], [1, 2, 3]])
+    MINI_CHECK(len(loaded_convex.get_triangulation()) == 0)
+    MINI_CHECK(loaded_pentagon.get_triangulation()[0] == pentagon.face_triangles(0))
+    MINI_CHECK(loaded_pentagon.face_triangles(0) == pentagon.face_triangles(0))
 
 
 @MINI_TEST("Mesh", "Loft Plate Four Holes")
@@ -3126,6 +3268,148 @@ def test_mesh_triangle_aabb_tree():
 
     MINI_CHECK(mesh.get_cached_aabb_tree() is not None)
     MINI_CHECK(mesh.get_cached_bvh() is not None)
+
+
+@MINI_TEST("Mesh", "Face Triangles")
+def test_mesh_face_triangles():
+    from laika_py import Mesh
+    from laika_py import Point
+    from laika_py import QuadDiagonal
+
+    dart = [
+        Point(0.0, 0.0, 0.0),
+        Point(4.0, 1.0, 0.0),
+        Point(0.0, 2.0, 0.0),
+        Point(0.5, 1.0, 0.0),
+    ]
+    mesh = Mesh.from_vertices_and_faces(dart, [[0, 1, 2, 3]])
+    shortest = mesh.face_triangles(0)
+    split02 = mesh.face_triangles(0, QuadDiagonal.DIAGONAL02)
+    split13 = mesh.face_triangles(0, QuadDiagonal.DIAGONAL13)
+
+    MINI_CHECK(shortest == [[0, 1, 3], [1, 2, 3]])
+    MINI_CHECK(split02 == [[0, 1, 2], [0, 2, 3]])
+    MINI_CHECK(split13 == shortest)
+    MINI_CHECK(mesh.face_triangles(7) is None)
+
+    square = [
+        Point(0.0, 0.0, 0.0),
+        Point(3.0, 0.0, 0.0),
+        Point(3.0, 1.0, 0.0),
+        Point(0.0, 1.0, 0.0),
+    ]
+    stored = Mesh.from_vertices_and_faces(square, [[0, 1, 2, 3]])
+    tie = stored.face_triangles(0)
+    stored.set_face_triangulation(0, [[0, 1, 3], [1, 2, 3]])
+
+    MINI_CHECK(tie == [[0, 1, 2], [0, 2, 3]])
+    MINI_CHECK(stored.face_triangles(0) == [[0, 1, 3], [1, 2, 3]])
+
+    notch = [
+        Point(0.0, 0.0, 0.0),
+        Point(4.0, 0.0, 0.0),
+        Point(4.0, 4.0, 0.0),
+        Point(2.0, 1.0, 0.0),
+        Point(0.0, 4.0, 0.0),
+    ]
+    pentagon = Mesh.from_vertices_and_faces(notch, [[0, 1, 2, 3, 4]])
+    triangles = pentagon.face_triangles(0)
+
+    MINI_CHECK(len(triangles) == 3)
+
+    for t in triangles:
+        normal = (notch[t[1]] - notch[t[0]]).cross(notch[t[2]] - notch[t[0]])
+        MINI_CHECK(normal[2] > 0.0)
+
+
+@MINI_TEST("Mesh", "Ray Concave Quad")
+def test_mesh_ray_concave_quad():
+    from laika_py import Mesh
+    from laika_py import Point
+    from laika_py import Line
+    from laika_py.intersection import ray_mesh
+    from laika_py.intersection import ray_mesh_bvh
+
+    dart = [
+        Point(0.0, 0.0, 0.0),
+        Point(4.0, 1.0, 0.0),
+        Point(0.0, 2.0, 0.0),
+        Point(0.5, 1.0, 0.0),
+    ]
+    mesh = Mesh.from_vertices_and_faces(dart, [[0, 1, 2, 3]])
+    notch = Line(0.1, 1.0, 1.0, 0.1, 1.0, -1.0)
+    inside = Line(2.0, 1.0, 1.0, 2.0, 1.0, -1.0)
+    bvh_notch = ray_mesh_bvh(notch, mesh, TOLERANCE.ZERO_TOLERANCE)
+    bvh_inside = ray_mesh_bvh(inside, mesh, TOLERANCE.ZERO_TOLERANCE)
+    brute_notch = ray_mesh(notch, mesh, TOLERANCE.ZERO_TOLERANCE)
+    brute_inside = ray_mesh(inside, mesh, TOLERANCE.ZERO_TOLERANCE)
+
+    MINI_CHECK(len(bvh_notch) == 0)
+    MINI_CHECK(len(brute_notch) == 0)
+    MINI_CHECK(len(bvh_inside) == 1)
+    MINI_CHECK(len(brute_inside) == 1)
+    MINI_CHECK(TOLERANCE.is_close(bvh_inside[0][2], 0.0))
+
+
+@MINI_TEST("Mesh", "Signed Distance")
+def test_mesh_signed_distance():
+    from laika_py import Mesh
+    from laika_py import Point
+
+    cube = Mesh.create_box(1.0, 1.0, 1.0)
+    points = [
+        Point(0.0, 0.0, 0.0),
+        Point(2.0, 0.0, 0.0),
+        Point(0.5, 0.1, 0.2),
+        Point(0.6, 0.6, 0.0),
+        Point(0.45, 0.4, 0.0),
+        Point(0.6, 0.6, 0.6),
+        Point(0.45, 0.45, 0.4),
+        Point(0.5, 0.5, 0.5),
+    ]
+    result = cube.signed_distance(points, True)
+    plain = cube.signed_distance(points)
+
+    MINI_CHECK(TOLERANCE.is_close(result.distances[0], -0.5))
+    MINI_CHECK(TOLERANCE.is_close(result.distances[1], 1.5))
+    MINI_CHECK(abs(result.distances[2]) < TOLERANCE.ZERO_TOLERANCE)
+    MINI_CHECK(TOLERANCE.is_close(result.distances[3], math.sqrt(0.02)))
+    MINI_CHECK(TOLERANCE.is_close(result.distances[4], -0.05))
+    MINI_CHECK(TOLERANCE.is_close(result.distances[5], math.sqrt(0.03)))
+    MINI_CHECK(TOLERANCE.is_close(result.distances[6], -0.05))
+    MINI_CHECK(abs(result.distances[7]) < TOLERANCE.ZERO_TOLERANCE)
+    MINI_CHECK(TOLERANCE.is_close(result.points[1][0], 0.5))
+    MINI_CHECK(TOLERANCE.is_close(result.points[3][1], 0.5))
+    MINI_CHECK(len(result.faces) == len(points))
+    MINI_CHECK(plain.distances == result.distances)
+    MINI_CHECK(len(plain.points) == 0)
+
+    grid = []
+
+    for i in range(3000):
+        grid.append(Point(-1.0 + 0.001 * i, 0.3 - 0.0002 * i, 0.0005 * i - 0.7))
+
+    serial = cube.signed_distance(grid, True)
+    threaded = cube.signed_distance(grid, True, True)
+
+    MINI_CHECK(serial.distances == threaded.distances)
+    MINI_CHECK(serial.faces == threaded.faces)
+
+
+@MINI_TEST("Mesh", "Signed Distance Open")
+def test_mesh_signed_distance_open():
+    from laika_py import Mesh
+    from laika_py import Point
+
+    box = Mesh.create_box(1.0, 1.0, 1.0)
+    box.remove_face(box.faces()[0])
+    result = box.signed_distance([Point(0.0, 0.0, 0.0), Point(0.0, 0.0, 2.0)])
+    empty = Mesh()
+
+    MINI_CHECK(not box.is_closed())
+    MINI_CHECK(TOLERANCE.is_close(result.distances[0], 0.5))
+    MINI_CHECK(TOLERANCE.is_close(result.distances[1], 1.5))
+    MINI_CHECK(math.isinf(empty.signed_distance([Point(0.0, 0.0, 0.0)]).distances[0]))
 
 
 @MINI_TEST("Mesh", "Offset")

@@ -37,6 +37,7 @@ from .text import Text
 from .viewer import show
 from .mesh import Mesh
 from .mesh import NormalWeighting
+from .mesh import QuadDiagonal
 from .aabb import AABB
 from .spatial_aabbtree import SpatialAABBTree
 from .obb import OBB
@@ -105,6 +106,7 @@ __all__ = [
     "Session",
     "Mesh",
     "NormalWeighting",
+    "QuadDiagonal",
     "OBB",
     "PointCloud",
     "SpatialAABBTree",
