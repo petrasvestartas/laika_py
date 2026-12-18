@@ -397,6 +397,21 @@ class TreeNode:
 
         return node
 
+    def _to_proto(self, parent: int):
+        """The entry of this node in Tree.nodes: guid, name, colour and the index of its parent there."""
+
+        from .proto import treenode_pb2
+
+        proto = treenode_pb2.TreeNode()
+        proto.guid = self.guid
+        proto.name = self.name
+        proto.parent_index = parent
+
+        if self.color is not None:
+            _color_to_proto(self.color, proto.color)
+
+        return proto
+
     # ═══════════════════════════════════════════════════════════════════════════
     # String
     # ═══════════════════════════════════════════════════════════════════════════
@@ -685,8 +700,8 @@ class Tree:
     # ═══════════════════════════════════════════════════════════════════════════
     # Protobuf
     # ═══════════════════════════════════════════════════════════════════════════
-    def pb_dumps(self) -> bytes:
-        """Serialize to protobuf bytes."""
+    def to_proto(self):
+        """Convert to the protobuf message: the live nodes in preorder in nodes, each naming its parent by index, so depth costs no nesting."""
 
         from .proto import tree_pb2
 
@@ -696,11 +711,51 @@ class Tree:
             proto.guid = self.guid
 
         proto.name = self.name
+        stack = [] if self._root is None else [(self._root, 0)]
 
-        if self._root is not None:
-            proto.root.CopyFrom(_node_to_proto(self._root))
+        while stack:
+            node, parent = stack.pop()
+            index = len(proto.nodes)
+            proto.nodes.append(node._to_proto(parent))
 
-        return proto.SerializeToString()
+            for child in reversed(node.children):
+                stack.append((child, index))
+
+        return proto
+
+    @classmethod
+    def from_proto(cls, proto) -> Tree:
+        """Construct from the protobuf message, flat nodes or the nested root older files carry; raises ValueError for a parent index not before its node."""
+
+        tree = cls(proto.name)
+
+        if proto.guid:
+            tree.guid = proto.guid
+
+        if not proto.nodes and proto.HasField("root"):
+            tree.add(_proto_to_node(proto.root))
+
+        nodes: list[TreeNode] = []
+
+        for entry in proto.nodes:
+            node = _proto_to_leaf(entry)
+
+            if not nodes:
+                tree.add(node)
+            elif entry.parent_index < len(nodes):
+                nodes[entry.parent_index].add(node)
+            else:
+                raise ValueError(
+                    f"Tree.from_proto: node {len(nodes)} has no parent before it"
+                )
+
+            nodes.append(node)
+
+        return tree
+
+    def pb_dumps(self) -> bytes:
+        """Serialize to protobuf bytes."""
+        return self.to_proto().SerializeToString()
 
     @classmethod
     def pb_loads(cls, data: bytes) -> Tree:
@@ -710,15 +765,8 @@ class Tree:
 
         proto = tree_pb2.Tree()
         proto.ParseFromString(data)
-        tree = cls(proto.name)
 
-        if proto.guid:
-            tree.guid = proto.guid
-
-        if proto.HasField("root"):
-            tree.add(_proto_to_node(proto.root))
-
-        return tree
+        return cls.from_proto(proto)
 
     def pb_dump(self, filename: str | Path) -> None:
         """Write to a protobuf file."""
@@ -785,25 +833,6 @@ def _clone_node(node: TreeNode, memo) -> TreeNode:
     return clone
 
 
-def _node_to_proto(node: TreeNode):
-    """Convert a node and its subtree to protobuf."""
-
-    from .proto import treenode_pb2
-
-    proto = treenode_pb2.TreeNode()
-    proto.guid = node.guid
-    proto.name = node.name
-    proto.parent_guid = ""
-
-    if node.color is not None:
-        _color_to_proto(node.color, proto.color)
-
-    for child in node.children:
-        proto.children.append(_node_to_proto(child))
-
-    return proto
-
-
 def _color_to_proto(color: Color, proto) -> None:
     """Fill a protobuf colour with the display colour's components."""
 
@@ -813,33 +842,8 @@ def _color_to_proto(color: Color, proto) -> None:
     proto.a = color.a
 
 
-def node_head(node: TreeNode) -> bytes:
-    """The protobuf bytes of a node before its children: guid and name."""
-
-    from .proto import treenode_pb2
-
-    proto = treenode_pb2.TreeNode()
-    proto.guid = node.guid
-    proto.name = node.name
-
-    return proto.SerializeToString()
-
-
-def node_tail(node: TreeNode) -> bytes:
-    """The protobuf bytes of a node after its children: its colour."""
-
-    from .proto import treenode_pb2
-
-    proto = treenode_pb2.TreeNode()
-
-    if node.color is not None:
-        _color_to_proto(node.color, proto.color)
-
-    return proto.SerializeToString()
-
-
-def _proto_to_node(proto) -> TreeNode:
-    """Convert a protobuf node and its subtree to a TreeNode."""
+def _proto_to_leaf(proto) -> TreeNode:
+    """Convert a protobuf node to a TreeNode without its children."""
 
     from .color import Color
 
@@ -848,6 +852,14 @@ def _proto_to_node(proto) -> TreeNode:
 
     if proto.HasField("color") and proto.color.a > 0:
         node.color = Color(proto.color.r, proto.color.g, proto.color.b, proto.color.a)
+
+    return node
+
+
+def _proto_to_node(proto) -> TreeNode:
+    """Convert a protobuf node and its nested subtree to a TreeNode."""
+
+    node = _proto_to_leaf(proto)
 
     for child in proto.children:
         node.add(_proto_to_node(child))

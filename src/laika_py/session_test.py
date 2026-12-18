@@ -3026,7 +3026,6 @@ def test_session_checkpoint_tags():
     from laika_py.proto import objects_pb2
     from laika_py.proto import session_pb2
     from laika_py.proto import tree_pb2
-    from laika_py.proto import treenode_pb2
     from laika_py.session import _TAGS
 
     objects = session_pb2.Session()
@@ -3037,10 +3036,8 @@ def test_session_checkpoint_tags():
     graph.graph.SetInParent()
     definitions = session_pb2.Session()
     definitions.definitions.SetInParent()
-    root = tree_pb2.Tree()
-    root.root.SetInParent()
-    children = treenode_pb2.TreeNode()
-    children.children.add()
+    nodes = tree_pb2.Tree()
+    nodes.nodes.add()
     names = (
         "points",
         "lines",
@@ -3061,8 +3058,7 @@ def test_session_checkpoint_tags():
         tree.SerializeToString(),
         graph.SerializeToString(),
         definitions.SerializeToString(),
-        root.SerializeToString(),
-        children.SerializeToString(),
+        nodes.SerializeToString(),
     ]
 
     for name in names:
@@ -3089,11 +3085,10 @@ def test_session_checkpoint_tags():
     tags = []
 
     for i in range(len(names)):
-        tags.append(fields[6 + i])
+        tags.append(fields[5 + i])
 
     MINI_CHECK(_TAGS.sections == sections)
-    MINI_CHECK(_TAGS.root == fields[4])
-    MINI_CHECK(_TAGS.children == fields[5])
+    MINI_CHECK(_TAGS.nodes == fields[4])
     MINI_CHECK(_TAGS.lists == tuple(tags))
 
 
@@ -3709,6 +3704,236 @@ def test_session_set_node_color_descendants():
     MINI_CHECK(floor.color == Color.blue())
     MINI_CHECK(quarter.color == Color.red())
     MINI_CHECK(point.color == Color.red())
+
+
+@MINI_TEST("Session", "Instances Of Index")
+def test_session_instances_of_index():
+    from laika_py import InstanceRef
+    from laika_py import Point
+    from laika_py import Session
+    from laika_py import Xform
+
+    session = Session()
+    definition = session.add_definition(Point(0.0, 0.0, 0.0))
+    first = InstanceRef(definition, Xform.identity())
+    second = InstanceRef(definition, Xform.identity())
+    point = Point(1.0, 0.0, 0.0)
+    session.add_instance(first)
+    session.add_instance(second)
+    session.add_point(point)
+    session.begin("convert")
+    session.to_instance(point.guid, definition, Xform.identity())
+    session.commit()
+    converted = session.instances_of(definition)
+    session.undo()
+    undone = session.instances_of(definition)
+    session.redo()
+    refused = not session.remove_definition(definition)
+    session.remove_object(first.guid)
+    session.remove_object(second.guid)
+    session.remove_object(point.guid)
+    removed = session.remove_definition(definition)
+
+    MINI_CHECK(converted == [first.guid, second.guid, point.guid])
+    MINI_CHECK(undone == [first.guid, second.guid])
+    MINI_CHECK(refused)
+    MINI_CHECK(removed)
+    MINI_CHECK(len(session.instances_of(definition)) == 0)
+
+
+@MINI_TEST("Session", "Instances Of Scales")
+def test_session_instances_of_scales():
+    import time
+    from laika_py import InstanceRef
+    from laika_py import Point
+    from laika_py import Session
+    from laika_py import Xform
+
+    seconds = []
+
+    for count in (10, 20000):
+        session = Session()
+        definition = session.add_definition(Point(0.0, 0.0, 0.0))
+        other = session.add_definition(Point(1.0, 0.0, 0.0))
+
+        for _ in range(count):
+            session.add_instance(InstanceRef(other, Xform.identity()))
+
+        session.add_instance(InstanceRef(definition, Xform.identity()))
+        found = 0
+        start = time.perf_counter()
+
+        for _ in range(200):
+            found += len(session.instances_of(definition)) + (
+                1 if session.remove_definition(definition) else 0
+            )
+
+        seconds.append(time.perf_counter() - start)
+        MINI_CHECK(found == 200)
+
+    MINI_CHECK(seconds[1] < 20.0 * seconds[0] + 0.005)
+
+
+@MINI_TEST("Session", "Get Children Scales")
+def test_session_get_children_scales():
+    import time
+    from laika_py import Session
+
+    seconds = []
+
+    for count in (10, 20000):
+        session = Session()
+
+        for _ in range(count):
+            session.add_group("filler")
+
+        first = session.add_group("first")
+        second = session.add_group("second")
+        child = session.add_group("child", first)
+        moved = child.guid
+        found = len(session.get_children(first.guid))
+        start = time.perf_counter()
+
+        for i in range(200):
+            target = (second if i % 2 == 0 else first).guid
+            session.add_hierarchy(target, moved)
+            found += len(session.get_children(target))
+
+        seconds.append(time.perf_counter() - start)
+        MINI_CHECK(found == 201)
+        MINI_CHECK(child.parent is first)
+
+    MINI_CHECK(seconds[1] < 20.0 * seconds[0] + 0.005)
+
+
+@MINI_TEST("Session", "Protobuf Deep Tree")
+def test_session_protobuf_deep_tree():
+    from laika_py import Point
+    from laika_py import Session
+    from laika_py.session import PURGE_WORK
+
+    session = Session()
+    parent = session.tree.root
+
+    for i in range(500):
+        parent = session.add_group(f"level_{i}", parent)
+
+    point = Point(1.0, 2.0, 3.0)
+    session.add_point(point, parent)
+    data = session.pb_dumps()
+    written = session.checkpoint(PURGE_WORK)
+
+    while written is None:
+        written = session.checkpoint(PURGE_WORK)
+
+    loaded = Session.pb_loads(data)
+    at = loaded.get_node(point.guid)
+    depth = 0
+
+    while at.parent is not None:
+        at = at.parent
+        depth += 1
+
+    MINI_CHECK(written == data)
+    MINI_CHECK(depth == 501)
+    MINI_CHECK(loaded.get_node(point.guid).parent.name == "level_499")
+    MINI_CHECK(len(loaded.tree.nodes) == 502)
+
+
+@MINI_TEST("Session", "Protobuf Version")
+def test_session_protobuf_version():
+    from laika_py import Session
+
+    session = Session()
+    proto = session.to_proto()
+    written = proto.version
+    proto.version = Session.VERSION + 1
+    refused = False
+
+    try:
+        Session.from_proto(proto)
+    except ValueError:
+        refused = True
+
+    MINI_CHECK(written == Session.VERSION)
+    MINI_CHECK(Session.VERSION == 1)
+    MINI_CHECK(refused)
+
+
+@MINI_TEST("Session", "Foreign Node Refused")
+def test_session_foreign_node_refused():
+    from laika_py import Color
+    from laika_py import Point
+    from laika_py import Session
+    from laika_py import TreeNode
+
+    session = Session()
+    other = Session()
+    group = other.add_group("group")
+    loose = TreeNode("loose")
+    point = Point(1.0, 2.0, 3.0)
+    session.add_point(point, group)
+    session.add(loose, group)
+    session.add(group)
+
+    MINI_CHECK(session.get_object(point.guid) is None)
+    MINI_CHECK(len(group.children) == 0)
+    MINI_CHECK(group.parent is other.tree.root)
+    MINI_CHECK(not session.rename_node(group, "renamed"))
+    MINI_CHECK(not session.set_node_color(group, Color.red()))
+    MINI_CHECK(not session.remove_group(group))
+    MINI_CHECK(not session.remove_group(None))
+    MINI_CHECK(group.name == "group" and group.color is None and not group.is_dead())
+
+
+@MINI_TEST("Session", "Xform Returns Copy")
+def test_session_xform_returns_copy():
+    from laika_py import Point
+    from laika_py import Session
+    from laika_py import Xform
+
+    session = Session()
+    point = Point(0.0, 0.0, 0.0)
+    session.add_point(point)
+    placed = Xform.translation(1.0, 0.0, 0.0)
+    session.set_xform(point.guid, placed)
+    session.set_xform("loose", Xform.translation(2.0, 0.0, 0.0))
+    local = session.xform(point.guid)
+    world = session.world_xform(point.guid)
+    worlds = session.world_xforms()
+    placed.m[12] = 9.0
+    local.m[12] = 9.0
+    world.m[12] = 9.0
+    worlds[point.guid].m[12] = 9.0
+    worlds["loose"].m[12] = 9.0
+
+    MINI_CHECK(session.xform(point.guid).m[12] == 1.0)
+    MINI_CHECK(session.world_xform(point.guid).m[12] == 1.0)
+    MINI_CHECK(session.xform("loose").m[12] == 2.0)
+
+
+@MINI_TEST("Session", "World Xform Chain")
+def test_session_world_xform_chain():
+    from laika_py import Point
+    from laika_py import Session
+    from laika_py import Xform
+
+    session = Session()
+    parent = session.tree.root
+
+    for _ in range(300):
+        parent = session.add_group("level", parent)
+
+    point = Point(0.0, 0.0, 0.0)
+    session.add_point(point, parent)
+    session.set_xform("level", Xform.translation(1.0, 0.0, 0.0))
+    session.set_xform(point.guid, Xform.translation(0.0, 1.0, 0.0))
+    world = session.world_xform(point.guid)
+
+    MINI_CHECK(world.m[12] == 300.0)
+    MINI_CHECK(world.m[13] == 1.0)
+    MINI_CHECK(session.world_xforms()[point.guid].m == world.m)
+    MINI_CHECK(session.world_xforms()["level"].m[12] == 300.0)
 
 
 if __name__ == "__main__":

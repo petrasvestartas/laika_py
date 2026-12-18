@@ -598,5 +598,57 @@ def test_tree_dead_nodes():
     MINI_CHECK("beta" not in json and "gamma" not in json)
 
 
+@MINI_TEST("Tree", "To Proto")
+def test_tree_to_proto():
+    from laika_py import Tree
+    from laika_py import TreeNode
+
+    tree = Tree("flat")
+    root = TreeNode("root")
+    a = TreeNode("a")
+    b = TreeNode("b")
+    tree.add(root)
+    tree.add(a, root)
+    tree.add(b, root)
+    tree.add(TreeNode("c"), a)
+    proto = tree.to_proto()
+
+    MINI_CHECK(len(proto.nodes) == 4)
+    MINI_CHECK(not proto.HasField("root"))
+    MINI_CHECK(proto.nodes[2].name == "c" and proto.nodes[2].parent_index == 1)
+    MINI_CHECK(proto.nodes[3].name == "b" and proto.nodes[3].parent_index == 0)
+    MINI_CHECK(proto.nodes[0].guid == root.guid)
+
+
+@MINI_TEST("Tree", "From Proto")
+def test_tree_from_proto():
+    from laika_py import Tree
+    from laika_py.proto import tree_pb2
+
+    proto = tree_pb2.Tree()
+    proto.name = "nested"
+    root = proto.root
+    root.name = "root"
+    child = root.children.add()
+    child.name = "child"
+    child.children.add().name = "leaf"
+    nested = Tree.from_proto(proto)
+    flat = Tree.from_proto(nested.to_proto())
+    broken = nested.to_proto()
+    broken.nodes[1].parent_index = 1
+    refused = False
+
+    try:
+        Tree.from_proto(broken)
+    except ValueError:
+        refused = True
+
+    MINI_CHECK(nested.name == "nested" and len(nested.nodes) == 3)
+    MINI_CHECK(nested.root.children[0].children[0].name == "leaf")
+    MINI_CHECK(len(flat.nodes) == 3)
+    MINI_CHECK(flat.root.children[0].children[0].name == "leaf")
+    MINI_CHECK(refused)
+
+
 if __name__ == "__main__":
     run_all(language="python")

@@ -30,7 +30,7 @@ from . import xform_pb2 as xform__pb2
 from . import interaction_pb2 as interaction__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rsession.proto\x12\x0blaika_proto\x1a\robjects.proto\x1a\ntree.proto\x1a\x0bgraph.proto\x1a\x11\x62oundingbox.proto\x1a\x0bxform.proto\x1a\x11interaction.proto\"=\n\nXformEntry\x12\x0c\n\x04guid\x18\x01 \x01(\t\x12!\n\x05xform\x18\x02 \x01(\x0b\x32\x12.laika_proto.Xform\"P\n\x10InteractionEntry\x12\x0c\n\x04guid\x18\x01 \x01(\t\x12.\n\x0cinteractions\x18\x02 \x03(\x0b\x32\x18.laika_proto.Interaction\"\xc6\x02\n\x07Session\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04guid\x18\x02 \x01(\t\x12%\n\x07objects\x18\x03 \x01(\x0b\x32\x14.laika_proto.Objects\x12\x1f\n\x04tree\x18\x04 \x01(\x0b\x32\x11.laika_proto.Tree\x12!\n\x05graph\x18\x05 \x01(\x0b\x32\x12.laika_proto.Graph\x12+\n\tbvh_boxes\x18\x06 \x03(\x0b\x32\x18.laika_proto.BoundingBox\x12\'\n\x06xforms\x18\x07 \x03(\x0b\x32\x17.laika_proto.XformEntry\x12)\n\x0b\x64\x65\x66initions\x18\x08 \x01(\x0b\x32\x14.laika_proto.Objects\x12\x33\n\x0cinteractions\x18\t \x03(\x0b\x32\x1d.laika_proto.InteractionEntryb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rsession.proto\x12\x0blaika_proto\x1a\robjects.proto\x1a\ntree.proto\x1a\x0bgraph.proto\x1a\x11\x62oundingbox.proto\x1a\x0bxform.proto\x1a\x11interaction.proto\"=\n\nXformEntry\x12\x0c\n\x04guid\x18\x01 \x01(\t\x12!\n\x05xform\x18\x02 \x01(\x0b\x32\x12.laika_proto.Xform\"P\n\x10InteractionEntry\x12\x0c\n\x04guid\x18\x01 \x01(\t\x12.\n\x0cinteractions\x18\x02 \x03(\x0b\x32\x18.laika_proto.Interaction\"\xd7\x02\n\x07Session\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0c\n\x04guid\x18\x02 \x01(\t\x12%\n\x07objects\x18\x03 \x01(\x0b\x32\x14.laika_proto.Objects\x12\x1f\n\x04tree\x18\x04 \x01(\x0b\x32\x11.laika_proto.Tree\x12!\n\x05graph\x18\x05 \x01(\x0b\x32\x12.laika_proto.Graph\x12+\n\tbvh_boxes\x18\x06 \x03(\x0b\x32\x18.laika_proto.BoundingBox\x12\'\n\x06xforms\x18\x07 \x03(\x0b\x32\x17.laika_proto.XformEntry\x12)\n\x0b\x64\x65\x66initions\x18\x08 \x01(\x0b\x32\x14.laika_proto.Objects\x12\x33\n\x0cinteractions\x18\t \x03(\x0b\x32\x1d.laika_proto.InteractionEntry\x12\x0f\n\x07version\x18\n \x01(\rb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -42,5 +42,5 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_INTERACTIONENTRY']._serialized_start=184
   _globals['_INTERACTIONENTRY']._serialized_end=264
   _globals['_SESSION']._serialized_start=267
-  _globals['_SESSION']._serialized_end=593
+  _globals['_SESSION']._serialized_end=610
 # @@protoc_insertion_point(module_scope)

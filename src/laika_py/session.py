@@ -30,8 +30,6 @@ from .instance_ref import InstanceRef
 from .interaction import Interaction
 from .tree import Tree
 from .tree import TreeNode
-from .tree import node_head
-from .tree import node_tail
 from .graph import Graph
 from .graph import edge_to_proto
 from .graph import vertex_to_proto
@@ -107,12 +105,11 @@ class _Tags(NamedTuple):
     """Field numbers the checkpoint writer frames by hand, mirrored from session.proto; the tests check them against the generated messages."""
 
     sections: tuple[int, ...]  # Session field per section, 0 for one written framed: head, objects, tree, graph, xforms, definitions, interactions.
-    root: int  # Tree.root
-    children: int  # TreeNode.children
+    nodes: int  # Tree.nodes
     lists: tuple[int, ...]  # Objects field per COLLECTIONS entry.
 
 
-_TAGS = _Tags((0, 3, 4, 5, 0, 8, 0), 3, 4, (3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18))
+_TAGS = _Tags((0, 3, 4, 5, 0, 8, 0), 4, (3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18))
 
 
 class RayHit(NamedTuple):
@@ -450,6 +447,23 @@ def _registered(session: Session, guid: str) -> bool:
     )
 
 
+def _product(a: list[float], b: list[float]) -> list[float]:
+    """The column-major product a * b of two 4x4 matrices."""
+
+    m = [0.0] * 16
+
+    for i in range(4):
+        for j in range(4):
+            m[j * 4 + i] = (
+                a[i] * b[j * 4]
+                + a[4 + i] * b[j * 4 + 1]
+                + a[8 + i] * b[j * 4 + 2]
+                + a[12 + i] * b[j * 4 + 3]
+            )
+
+    return m
+
+
 class _Checkpoint:
     """A resumable protobuf writer over a session: live entries only, the layout to_proto encodes."""
 
@@ -458,7 +472,7 @@ class _Checkpoint:
 
         self.revision = revision  # The revision it writes.
         self.phase = _HEAD  # The section being written.
-        self.cursor = 0  # Slot or key position in the phase.
+        self.cursor = 0  # Slot or key position in the phase, in the tree phase the nodes written.
         self.unsorted = None  # Keys yet to sort, in runs of at most work.
         self.runs = []  # The sorted runs.
         self.keys = None  # The phase's keys in order, merged lazily.
@@ -466,8 +480,8 @@ class _Checkpoint:
             0  # Xforms entries order() reached, every one once the rest scan is done.
         )
         self.rest = []  # Xforms guids outside order(), in guid order.
-        self.stack = []  # Tree frames being written, root first: node, next raw child, bytes in chunks.
-        self.tree = []  # The framed root, in chunks after the Tree head.
+        self.stack = []  # Tree frames being written, root first: node, next raw child, index in Tree.nodes.
+        self.tree = []  # The framed tree nodes, in chunks after the Tree head.
         self.sections = {name: bytearray() for name in _SECTIONS}  # One per field.
         self.pieces = []  # The framed sections in message order.
         self.out = bytearray()  # The joined message.
@@ -496,6 +510,8 @@ class _Checkpoint:
 
 class Session:
     """A session containing geometry objects."""
+
+    VERSION = 1  # Protobuf format written: 1 stores the tree flat in Tree.nodes.
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Constructors
@@ -527,6 +543,9 @@ class Session:
         self._pinned = []  # Parents the purge left while a record pinned a child.
         self._purging = None  # The purge phase: 0..12 objects lists, 13..25 definitions lists, 26 the tree; None between cycles.
         self._writer = None  # The checkpoint being written, stale once revision moves.
+        self._instances: dict[str, set[str]] = {}  # Live instance guids per definition guid.
+        self._guid_nodes: dict[str, weakref.ref] = {}  # Tree node per node guid, filled on a lookup miss and checked on every read.
+        self._unindexed: list[weakref.ref] = []  # Nodes placed since _guid_nodes was filled, indexed by the next miss.
 
         self.tree.add(TreeNode(name=self.name))
         self._indexed = weakref.ref(self.tree.root)  # Root at the last reindex.
@@ -675,56 +694,70 @@ class Session:
         return order
 
     def xform(self, guid: str) -> Xform:
-        """The LOCAL transform stored centrally under tree-node name/object guid, relative to its parent; identity if absent."""
-        return self.xforms.get(guid, Xform.identity())
+        """The LOCAL transform stored centrally under tree-node name/object guid, relative to its parent, as a copy; identity if absent."""
+
+        xform = self.xforms.get(guid)
+
+        return Xform.identity() if xform is None else xform.duplicate()
 
     def world_xform(self, guid: str) -> Xform:
-        """The WORLD transform: the product of LOCAL transforms from the tree root through the object."""
+        """The WORLD transform: the product of LOCAL transforms from the tree root through the object, a walk up its parents that allocates nothing beyond the result; O(depth)."""
 
         acc = self.xform(guid)
         node = self.get_node(guid)
+        at = None if node is None else node.parent
 
-        if node is None:
-            return acc
-
-        for ancestor in node.ancestors:
-            xform = self.xforms.get(ancestor.name)
+        while at is not None:
+            xform = self.xforms.get(at.name)
 
             if xform is not None:
-                acc = xform * acc
+                acc.m = _product(xform.m, acc.m)
+
+            at = at.parent
 
         return acc
 
     def world_xforms(self) -> dict[str, Xform]:
-        """Every object's WORLD transform, computed by multiplying LOCAL transforms down the tree."""
+        """Every object's WORLD transform, computed by multiplying LOCAL transforms down the tree; a new map of new transforms per call, world_xform serves single objects."""
 
         out: dict[str, Xform] = {}
 
         if not self.xforms:
             return out
 
-        stack = []
-
-        if self.tree.root is not None:
-            stack.append((self.tree.root, Xform.identity()))
+        worlds = [Xform.identity().m]
+        stack = [] if self.tree.root is None else [(self.tree.root, 0)]
 
         while stack:
-            node, parent_xform = stack.pop()
+            node, parent = stack.pop()
             local = self.xforms.get(node.name)
-            current = parent_xform if local is None else parent_xform * local
-            out[node.name] = current
+            current = parent
 
-            for child in node.children:
-                stack.append((child, current))
+            if local is not None:
+                worlds.append(_product(worlds[parent], local.m))
+                current = len(worlds) - 1
+
+            out[node.name] = Xform(worlds[current])
+
+            for child in node._children:
+                if not child._dead:
+                    stack.append((child, current))
 
         for obj_guid, obj_xform in self.xforms.items():
-            out.setdefault(obj_guid, obj_xform)
+            if obj_guid not in out:
+                out[obj_guid] = obj_xform.duplicate()
 
         return out
 
     def get_children(self, obj_guid: str) -> list[str]:
-        """Get the children of a parent GUID."""
-        return self.tree.get_children_guids(obj_guid)
+        """Guids of the live children of the tree node with that node guid, through the node guid index; empty when there is none."""
+
+        node = self._node_by_guid(obj_guid)
+
+        if node is None:
+            return []
+
+        return [child.guid for child in node.children]
 
     def get_neighbours(self, obj_guid: str) -> list[str]:
         """Get the neighbours of a GUID."""
@@ -780,15 +813,19 @@ class Session:
         return self.definition_lookup.get(instance.definition_guid)
 
     def instances_of(self, definition_guid: str) -> list[str]:
-        """Guids of every instance of a definition, in objects.instances order."""
+        """Guids of every instance of a definition, in objects.instances order, from the per-definition index in O(k log k)."""
 
-        guids = []
+        slots = []
 
-        for instance in self.objects.instances:
-            if instance.definition_guid == definition_guid:
-                guids.append(instance.guid)
+        for guid in self._instances.get(definition_guid, ()):
+            slot = self.objects.instances.get_slot(guid)
 
-        return guids
+            if slot is not None:
+                slots.append((slot, guid))
+
+        slots.sort()
+
+        return [guid for _, guid in slots]
 
     def world_geometry(self, guid: str) -> Any | None:
         """One object in world placement, as a copy: an instance becomes its definition moved by the world transform, carrying the instance's guid, name and features."""
@@ -1074,7 +1111,20 @@ class Session:
 
         parent = parent if parent is not None else self.tree.root
 
-        if parent is None or node is parent or node.parent is parent:
+        if (
+            parent is None
+            or node is parent
+            or node.parent is parent
+            or not self._in_tree(parent)
+        ):
+            return
+
+        top = node
+
+        while top._parent is not None:
+            top = top._parent
+
+        if top is not node and top is not self.tree.root:
             return
 
         name = node.name
@@ -1105,6 +1155,7 @@ class Session:
         if self._is_live(name):
             self.node_lookup[name] = node
 
+        self._track(node)
         self._record_add(node, ghost, was_dead)
 
     def add_group(self, group_name: str, parent: TreeNode | None = None) -> TreeNode:
@@ -1128,11 +1179,11 @@ class Session:
         return self.add_group(name, parent)
 
     def rename_node(self, node: TreeNode, name: str) -> bool:
-        """Rename a group node; False for an object node, a dead node or the same name."""
+        """Rename a group node; False for an object node, a node that is no live node of this session or the same name."""
 
         before = node.name
 
-        if self._is_live(before) or node.is_dead() or before == name:
+        if not self._in_tree(node) or self._is_live(before) or before == name:
             return False
 
         node.name = name
@@ -1153,31 +1204,35 @@ class Session:
     def set_node_color(
         self, node: TreeNode, color: Color | None, descendants: bool = False
     ) -> bool:
-        """Set or clear (None) the display colour of a node and, with descendants, of every node nested under it; False for a dead node."""
+        """Set or clear (None) the display colour of a node and, with descendants, of every node nested under it; False for a node that is no live node of this session."""
 
-        if node.is_dead():
+        if not self._in_tree(node):
             return False
 
-        before = node.color
-        node.color = color
-        self.revision += 1
+        nodes = [node] + (node.descendants() if descendants else [])
 
-        if self.history.current is not None:
-            name = node.name
-            tomb = self._node_tomb(node)
-            self.history.record(
-                TreeOp(name, node, tomb, None, name, name, before, color, False, False),
-                RECORD,
-            )
+        for at in nodes:
+            before = at.color
+            at.color = color
+            self.revision += 1
 
-        if descendants:
-            for child in node.descendants():
-                self.set_node_color(child, color)
+            if self.history.current is not None:
+                name = at.name
+                tomb = self._node_tomb(at)
+                self.history.record(
+                    TreeOp(
+                        name, at, tomb, None, name, name, before, color, False, False
+                    ),
+                    RECORD,
+                )
 
         return True
 
     def remove_group(self, node: TreeNode) -> bool:
-        """Kill a group node with everything below it, parking its transform; False for an object node, the root or a dead node."""
+        """Kill a group node with everything below it, parking its transform; False for an object node, the root or a node that is no live node of this session."""
+
+        if node is None or not self._in_tree(node):
+            return False
 
         name = node.name
         parent = node.parent
@@ -1212,13 +1267,11 @@ class Session:
         """The same as merge, other's top-level nodes under parent instead of the root; raises ValueError when parent is dead or outside this session's tree."""
 
         host = parent if parent is not None else self.tree.root
-        at = host
 
-        while at is not self.tree.root:
-            if at is None or at.is_dead():
-                raise ValueError("Session.graft: the parent is not a live node of this session")
-
-            at = at.parent
+        if host is None or not self._in_tree(host):
+            raise ValueError(
+                "Session.graft: the parent is not a live node of this session"
+            )
 
         copied = copy.deepcopy(other)
         top = copied.tree.root
@@ -1349,11 +1402,32 @@ class Session:
         self.graph.add_edge(guid1, guid2, attribute)
 
     def add_hierarchy(self, parent_guid: str, child_guid: str) -> bool:
-        """Add a parent-child relationship in the tree."""
+        """Move the tree node with node guid child_guid under the one with parent_guid, both found through the node guid index; False when either is missing, the child is the root or an ancestor of the parent."""
+
+        parent = self._node_by_guid(parent_guid)
+        child = self._node_by_guid(child_guid)
+
+        if parent is None or child is None:
+            return False
+
+        ancestor = parent
+
+        while ancestor is not None:
+            if ancestor is child:
+                return False
+
+            ancestor = ancestor.parent
+
+        current = child.parent
+
+        if current is None:
+            return False
 
         self.revision += 1
+        current.remove(child)
+        parent.add(child)
 
-        return self.tree.add_child_by_guid(parent_guid, child_guid)
+        return True
 
     def add_relationship(
         self, from_guid: str, to_guid: str, relationship_type: str = "default"
@@ -1461,11 +1535,11 @@ class Session:
         return True
 
     def remove_definition(self, guid: str) -> bool:
-        """Remove a definition; False when guid is no definition or an instance still names it."""
+        """Remove a definition; False when guid is no definition or an instance still names it, checked in O(1) through the per-definition index."""
 
         before = self.definition_lookup.get(guid)
 
-        if before is None or len(self.instances_of(guid)) > 0:
+        if before is None or guid in self._instances:
             return False
 
         collection, _ = _collection_of(before)
@@ -1504,7 +1578,7 @@ class Session:
         items.append(instance)
         added = Tomb("instances", False, items.number_of_slots() - 1, None)
         items.set_tomb(added.slot, added)
-        self.instance_lookup[guid] = instance
+        self._hold("instances", guid, instance)
         self._label(guid, f"instance_{instance.name}")
         bytes = RECORD + weight(obj)
         self._pair(guid, old, "instances", node, removed, added, bytes)
@@ -1557,7 +1631,7 @@ class Session:
             node = self.get_node(guid)
             self.history.record(XformOp(guid, before, xform.duplicate(), node), RECORD)
 
-        self.xforms[guid] = xform
+        self.xforms[guid] = xform.duplicate()
         self.bvh_cache_dirty = True
         self.revision += 1
 
@@ -1949,7 +2023,7 @@ class Session:
     # Protobuf
     # ═══════════════════════════════════════════════════════════════════════════
     def to_proto(self) -> session_pb2.Session:
-        """Convert to the protobuf message."""
+        """Convert to the protobuf message, stamped VERSION, its tree flat."""
 
         from .proto import session_pb2
 
@@ -1960,7 +2034,7 @@ class Session:
             proto.guid = self.guid
 
         proto.objects.CopyFrom(self.objects.to_proto())
-        proto.tree.ParseFromString(self.tree.pb_dumps())
+        proto.tree.CopyFrom(self.tree.to_proto())
         proto.graph.CopyFrom(self.graph.to_proto())
 
         for obj_guid, obj_xform in self._xforms_ordered():
@@ -1978,11 +2052,18 @@ class Session:
             for interaction in self.interactions[edge]:
                 item.interactions.add().CopyFrom(interaction.to_proto())
 
+        proto.version = Session.VERSION
+
         return proto
 
     @classmethod
     def from_proto(cls, proto: session_pb2.Session) -> Session:
-        """Construct from the protobuf message."""
+        """Construct from the protobuf message, a flat or an older nested tree; raises ValueError for a version newer than VERSION."""
+
+        if proto.version > Session.VERSION:
+            raise ValueError(
+                f"Session.from_proto: version {proto.version} is newer than {Session.VERSION}"
+            )
 
         session = cls(name=proto.name)
 
@@ -1993,7 +2074,7 @@ class Session:
             session.objects = Objects.from_proto(proto.objects)
 
         if proto.HasField("tree"):
-            session.tree = Tree.pb_loads(proto.tree.SerializeToString())
+            session.tree = Tree.from_proto(proto.tree)
 
         if proto.HasField("graph"):
             session.graph = Graph.from_proto(proto.graph)
@@ -2123,13 +2204,17 @@ class Session:
 
         guid = obj.guid
 
-        if self._is_live(guid) or guid in self.definition_lookup:
+        if (
+            self._is_live(guid)
+            or guid in self.definition_lookup
+            or (parent is not None and not self._in_tree(parent))
+        ):
             return None
 
         items = getattr(self.objects, collection)
         items.append(obj)
         slot = items.number_of_slots() - 1
-        self._table(collection)[guid] = obj
+        self._hold(collection, guid, obj)
         attribute = f"{type_prefix}_{obj.name}"
         self.graph.add_node(guid, attribute)
         self.bvh_cache_dirty = True
@@ -2142,6 +2227,7 @@ class Session:
         if host is not None:
             self.tree.add(node, host)
             parent_guid = host.name
+            self._track(node)
 
         if self.history.current is not None:
             tomb = Tomb(collection, False, slot, node)
@@ -2192,6 +2278,99 @@ class Session:
             or guid in self.component_lookup
             or guid in self.instance_lookup
         )
+
+    def _hold(self, collection: str, guid: str, item: Any) -> None:
+        """Put an object, component or instance in the lookup map of a list name under guid."""
+
+        table = self._table(collection)
+
+        if collection == "instances":
+            held = table.get(guid)
+
+            if held is not None:
+                self._link(held, False)
+
+            self._link(item, True)
+
+        table[guid] = item
+
+    def _drop(self, collection: str, guid: str) -> None:
+        """Take the entry under guid out of the lookup map of a list name."""
+
+        held = self._table(collection).pop(guid, None)
+
+        if held is not None and collection == "instances":
+            self._link(held, False)
+
+    def _link(self, instance: InstanceRef, live: bool) -> None:
+        """Add (live) or drop an instance's guid in the instance set of its definition."""
+
+        if live:
+            self._instances.setdefault(instance.definition_guid, set()).add(
+                instance.guid
+            )
+
+            return
+
+        found = self._instances.get(instance.definition_guid)
+
+        if found is None:
+            return
+
+        found.discard(instance.guid)
+
+        if not found:
+            del self._instances[instance.definition_guid]
+
+    def _in_tree(self, node: TreeNode | None) -> bool:
+        """Whether node is a live node of this session's tree: its parents lead to the root without a dead one; O(depth)."""
+
+        root = self.tree.root
+        at = node
+
+        while at is not None and at is not root:
+            at = at.parent
+
+        return at is not None and at is root
+
+    def _track(self, node: TreeNode) -> None:
+        """Queue a node just placed for the node guid index; a queue longer than the index drops both, for one rebuild on the next miss."""
+
+        if not self._guid_nodes:
+            return
+
+        self._unindexed.append(weakref.ref(node))
+
+        if len(self._unindexed) > len(self._guid_nodes):
+            self._guid_nodes.clear()
+            self._unindexed.clear()
+
+    def _node_by_guid(self, guid: str) -> TreeNode | None:
+        """The live tree node with that node guid: the index, then the queued nodes, then one walk of the tree; None when there is none."""
+
+        for attempt in range(3):
+            if attempt == 1:
+                for queued in self._unindexed:
+                    node = queued()
+
+                    if node is not None:
+                        self._guid_nodes[node.guid] = queued
+
+                self._unindexed.clear()
+
+            if attempt == 2:
+                self._guid_nodes.clear()
+
+                for node in self.tree.nodes:
+                    self._guid_nodes.setdefault(node.guid, weakref.ref(node))
+
+            held = self._guid_nodes.get(guid)
+            node = None if held is None else held()
+
+            if node is not None and node.guid == guid and self._in_tree(node):
+                return node
+
+        return None
 
     def _table(self, collection: str) -> dict[str, Any]:
         """The lookup map of a list name."""
@@ -2483,15 +2662,18 @@ class Session:
         return end - start
 
     def _write_tree(self, writer: _Checkpoint, work: int) -> int:
-        """Write the live tree depth first from an explicit stack, a finished node moved to its parent in chunks; returns the children examined."""
+        """Write the live tree nodes in preorder from an explicit stack, each framed in Tree.nodes with its parent's index; returns the children examined."""
 
         if writer.cursor == 0:
-            writer.cursor = 1
             writer.sections["tree"] = self._tree_head()
             root = self.tree.root
 
             if root is not None:
-                writer.stack.append([root, 0, [bytearray(node_head(root))]])
+                entry = root._to_proto(0).SerializeToString(deterministic=True)
+                _append(writer.tree, _prefix(_TAGS.nodes, len(entry)))
+                _append(writer.tree, bytearray(entry))
+                writer.stack.append([root, 0, writer.cursor])
+                writer.cursor += 1
 
         spent = 0
 
@@ -2501,27 +2683,18 @@ class Session:
             frame[1] += 1
             spent += 1
 
-            if child is not None:
-                if not child.is_dead():
-                    writer.stack.append([child, 0, [bytearray(node_head(child))]])
-
+            if child is None:
+                writer.stack.pop()
                 continue
 
-            node, _, chunks = writer.stack.pop()
-            _append(chunks, bytearray(node_tail(node)))
-            length = sum(len(chunk) for chunk in chunks)
+            if child.is_dead():
+                continue
 
-            if writer.stack:
-                parent = writer.stack[-1][2]
-                field = _TAGS.children
-            else:
-                parent = writer.tree
-                field = _TAGS.root
-
-            _append(parent, _prefix(field, length))
-
-            for chunk in chunks:
-                _append(parent, chunk)
+            entry = child._to_proto(frame[2]).SerializeToString(deterministic=True)
+            _append(writer.tree, _prefix(_TAGS.nodes, len(entry)))
+            _append(writer.tree, bytearray(entry))
+            writer.stack.append([child, 0, writer.cursor])
+            writer.cursor += 1
 
         if not writer.stack:
             writer.cursor = 0
@@ -2735,6 +2908,9 @@ class Session:
         if len(edges) == work:
             return work
 
+        proto = session_pb2.Session()
+        proto.version = Session.VERSION
+        writer.sections["interactions"] += proto.SerializeToString(deterministic=True)
         writer.keys = None
         writer.phase = _ASSEMBLY
 
@@ -2809,7 +2985,7 @@ class Session:
         items.set_dead(slot, True)
 
         if owner:
-            table.pop(guid, None)
+            self._drop(tomb.collection, guid)
 
         node = tomb.node
 
@@ -2852,7 +3028,7 @@ class Session:
             return
 
         items.set_dead(slot, False)
-        self._table(tomb.collection)[guid] = item
+        self._hold(tomb.collection, guid, item)
         node = tomb.node
 
         if node is None:
@@ -2970,7 +3146,7 @@ class Session:
 
             items.set_item(slot, obj)
             self._label(guid, f"{prefix}_{obj.name}")
-            self._table(collection)[guid] = obj
+            self._hold(collection, guid, obj)
 
         self.revision += 1
         self.bvh_cache_dirty = True
@@ -3041,6 +3217,11 @@ class Session:
 
             self.xforms[instance.guid] = self.xform(instance.guid) * instance.xform
             instance.xform = Xform.identity()
+
+        self._instances.clear()
+
+        for instance in self.instance_lookup.values():
+            self._link(instance, True)
 
         self.node_lookup.clear()
 
