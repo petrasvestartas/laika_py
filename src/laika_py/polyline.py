@@ -6,6 +6,7 @@ import json
 import math
 import uuid
 from .color import Color
+from .exact_orientation import orient2d
 from .plane import Plane
 from .point import Point
 from .tolerance import Tolerance
@@ -646,28 +647,85 @@ class Polyline:
 
         return area > 0
 
-    def point_in_polygon_2d(self, p: Point) -> bool:
-        """Return the winding-number test on x and y."""
+    @staticmethod
+    def _polygon_side_2d(
+        points: list[Point],
+        u: int,
+        v: int,
+        pu: float,
+        pv: float,
+    ) -> int:
+        """Exact side of (pu, pv) against the closed polygon in coordinates u and v: 1 inside, 0 on an edge, -1 outside."""
 
-        px = p[0]
-        py = p[1]
-        n = self.point_count()
         winding = 0
 
-        for i in range(n):
-            j = (i + 1) % n
-            x0 = self.coords[i * 3]
-            y0 = self.coords[i * 3 + 1]
-            x1 = self.coords[j * 3]
-            y1 = self.coords[j * 3 + 1]
-            side = (x1 - x0) * (py - y0) - (px - x0) * (y1 - y0)
+        for i in range(len(points)):
+            a = points[i]
+            b = points[(i + 1) % len(points)]
+            side = orient2d(a[u], a[v], b[u], b[v], pu, pv)
+            within_u = min(a[u], b[u]) <= pu <= max(a[u], b[u])
+            within_v = min(a[v], b[v]) <= pv <= max(a[v], b[v])
 
-            if y0 <= py and y1 > py and side > 0.0:
+            if side == 0.0 and within_u and within_v:
+                return 0
+
+            if a[v] <= pv and b[v] > pv and side > 0.0:
                 winding += 1
-            elif y0 > py and y1 <= py and side < 0.0:
+            elif a[v] > pv and b[v] <= pv and side < 0.0:
                 winding -= 1
 
-        return winding != 0
+        if winding != 0:
+            return 1
+
+        return -1
+
+    def point_in_polygon_2d(self, p: Point) -> bool:
+        """Return the exact winding-number test on x and y, boundary points inside."""
+        return Polyline._polygon_side_2d(self.get_points(), 0, 1, p[0], p[1]) >= 0
+
+    def classify_point(self, point: Point, tolerance: float) -> int:
+        """Return 1 inside, 0 within tolerance of the boundary, -1 outside, with the point projected into the polyline's plane."""
+
+        points = self.open_points()
+        frame = Plane.invalid()
+        Plane.is_planar(points, tolerance, frame)
+        projected = point
+
+        if frame.is_valid():
+            projected = frame.project(point)
+
+        for i in range(len(points)):
+            a = points[i]
+            b = points[(i + 1) % len(points)]
+            t = Polyline.closest_point_to_line(projected, a, b)
+
+            if (Polyline.point_at(a, b, min(max(t, 0.0), 1.0)) - projected).magnitude() <= tolerance:
+                return 0
+
+        if not frame.is_valid():
+            return -1
+
+        normal = frame.z_axis
+        axis = 0
+
+        for k in range(1, 3):
+            if abs(normal[k]) > abs(normal[axis]):
+                axis = k
+
+        u = (axis + 1) % 3
+        v = (axis + 2) % 3
+
+        return Polyline._polygon_side_2d(
+            points,
+            u,
+            v,
+            projected[u],
+            projected[v],
+        )
+
+    def is_planar(self, tolerance: float) -> bool:
+        """Return whether every point lies within tolerance of one plane."""
+        return Plane.is_planar(self.get_points(), tolerance)
 
     def closest_distance_and_point(self, point: Point) -> tuple[float, int, Point]:
         """Return the distance to the nearest segment, with its index and the closest point."""

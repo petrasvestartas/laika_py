@@ -6,6 +6,7 @@ import math
 import uuid
 from .closest import Closest
 from .color import Color
+from .exact_orientation import orient2d
 from .mesh import Mesh
 from .nurbscurve import NurbsCurve
 from .nurbssurface import NurbsSurface
@@ -50,7 +51,7 @@ def _point_in_polygon_2d(u: float, v: float, poly: list[Point]) -> bool:
         y0 = poly[i][1]
         x1 = poly[j][0]
         y1 = poly[j][1]
-        cross = (x1 - x0) * (v - y0) - (y1 - y0) * (u - x0)
+        cross = orient2d(x0, y0, x1, y1, u, v)
 
         if y0 <= v and y1 > v and cross > 0.0:
             winding += 1
@@ -1276,8 +1277,8 @@ class _Delaunay2D:
 
     @staticmethod
     def _orient2d(ax, ay, bx, by, cx, cy):
-        """Twice the signed area of a, b, c."""
-        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        """Twice the signed area of a, b, c with an exact sign."""
+        return orient2d(ax, ay, bx, by, cx, cy)
 
     def _register_edges(self, ti):
         """Record the hull edges of triangle ti in the edge map."""

@@ -6,6 +6,7 @@ import math
 import uuid
 from enum import IntEnum
 from .color import Color
+from .exact_orientation import orient2d
 from .point import Point
 from .tolerance import Tolerance
 from .tolerance import TOLERANCE
@@ -1034,6 +1035,16 @@ def _split_overlaps(segments: list[_SplitSegment], tolerance: float) -> None:
         i += 1
 
 
+def _split_side(a: Point, b: Point, c: Point) -> float:
+    """Twice the signed xy area of a, b, c with an exact sign."""
+    return orient2d(a[0], a[1], b[0], b[1], c[0], c[1])
+
+
+def _split_straddles(start: float, end: float) -> bool:
+    """True unless both sides are strictly on one side."""
+    return not (start > 0.0 and end > 0.0) and not (start < 0.0 and end < 0.0)
+
+
 def _split_crossing(
     segments: list[_SplitSegment],
     first: int,
@@ -1041,20 +1052,34 @@ def _split_crossing(
     tolerance: float,
     stops: list[_SplitStop],
 ) -> None:
-    """The crossing of segments first and second as a stop on both, when they cross within tolerance."""
+    """The crossing of segments first and second as a stop on both, when their ends straddle exactly or they cross within tolerance."""
 
     along = segments[first].end - segments[first].start
     across = segments[second].end - segments[second].start
-    denominator = along.cross(across)[2]
+    start_side = _split_side(
+        segments[first].start, segments[first].end, segments[second].start
+    )
+    end_side = _split_side(
+        segments[first].start, segments[first].end, segments[second].end
+    )
+    from_side = _split_side(
+        segments[second].start, segments[second].end, segments[first].start
+    )
+    to_side = _split_side(
+        segments[second].start, segments[second].end, segments[first].end
+    )
+    denominator = from_side - to_side
 
     if abs(denominator) < Tolerance.ABSOLUTE * along.magnitude() * across.magnitude():
         return
 
-    offset = segments[second].start - segments[first].start
-    on_first = offset.cross(across)[2] / denominator
-    on_second = offset.cross(along)[2] / denominator
+    on_first = from_side / denominator
+    on_second = start_side / (start_side - end_side)
+    straddles = _split_straddles(start_side, end_side) and _split_straddles(
+        from_side, to_side
+    )
 
-    if (
+    if not straddles and (
         on_first < -tolerance / along.magnitude()
         or on_first > 1.0 + tolerance / along.magnitude()
         or on_second < -tolerance / across.magnitude()

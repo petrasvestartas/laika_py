@@ -397,6 +397,52 @@ def test_nurbscurve_attributes():
     MINI_CHECK(discontinuity[0] and TOLERANCE.is_close(discontinuity[1], 0.5))
 
 
+@MINI_TEST("NurbsCurve", "Is Planar")
+def test_nurbscurve_is_planar():
+    from laika_py import NurbsCurve
+    from laika_py import Plane
+    from laika_py import Point
+
+    twisted = NurbsCurve.create(
+        False,
+        3,
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(1.0, 1.0, 0.0),
+            Point(2.0, 0.0, 0.0),
+            Point(3.0, 0.0, 1.0),
+            Point(4.0, 0.0, 0.0),
+        ],
+    )
+    flat = NurbsCurve.create(
+        False,
+        3,
+        [
+            Point(0.0, 0.0, 1.0),
+            Point(1.0, 1.0, 2.0),
+            Point(2.0, 0.0, 1.0),
+            Point(3.0, -1.0, 0.0),
+            Point(4.0, 0.0, 1.0),
+        ],
+    )
+    straight = NurbsCurve.create(
+        False,
+        2,
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(1.0, 2.0, 3.0),
+            Point(2.0, 4.0, 6.0),
+        ],
+    )
+    plane = Plane.xy_plane()
+
+    MINI_CHECK(not twisted.is_planar(None, 0.01))
+    MINI_CHECK(flat.is_planar(plane, 1e-9))
+    MINI_CHECK(TOLERANCE.is_close(abs(plane.z_axis[1]), abs(plane.z_axis[2])))
+    MINI_CHECK(TOLERANCE.is_close(plane.z_axis[0], 0.0))
+    MINI_CHECK(straight.is_planar(None, 1e-9))
+
+
 @MINI_TEST("NurbsCurve", "Conversions")
 def test_nurbscurve_conversions():
     from laika_py import NurbsCurve

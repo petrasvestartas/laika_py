@@ -630,37 +630,13 @@ class NurbsSurface:
         if not self.is_valid():
             return False
 
-        p0 = self.get_cv(0, 0)
-        va = Vector(0, 0, 0)
-        normal = Vector(0, 0, 0)
+        points = []
 
         for i in range(self.m_cv_count[0]):
             for j in range(self.m_cv_count[1]):
-                p = self.get_cv(i, j)
-                v = p - p0
+                points.append(self.get_cv(i, j))
 
-                if va.magnitude() < 1e-14:
-                    va = v
-                elif normal.magnitude() < 1e-14:
-                    normal = va.cross(v)
-
-        if normal.magnitude() < 1e-14:
-            return True
-
-        normal = normal / normal.magnitude()
-
-        for i in range(self.m_cv_count[0]):
-            for j in range(self.m_cv_count[1]):
-                p = self.get_cv(i, j)
-                v = p - p0
-
-                if abs(v.dot(normal)) > tolerance:
-                    return False
-
-        if plane is not None:
-            NurbsSurface._assign_plane(plane, Plane.from_point_normal(p0, normal))
-
-        return True
+        return Plane.is_planar(points, tolerance, plane)
 
     def is_singular(self, side: int) -> bool:
         """Return whether a clamped side collapses to one point; side: 0 south (v0), 1 east (u1), 2 north (v1), 3 west (u0)."""
@@ -2182,13 +2158,3 @@ class NurbsSurface:
         self.m_cv = srf.m_cv
 
         return True
-
-    @staticmethod
-    def _assign_plane(dst: Plane, src: Plane) -> None:
-        """Copy the frame of src into dst (the C++ Plane* out-parameter)."""
-
-        dst._origin = src.origin
-        dst._x_axis = src.x_axis
-        dst._y_axis = src.y_axis
-        dst._z_axis = src.z_axis
-        dst._update_equation()

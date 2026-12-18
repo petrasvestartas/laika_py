@@ -170,6 +170,59 @@ def test_plane_is_coplanar():
     MINI_CHECK(not Plane.is_coplanar(p1, p3, True))
 
 
+@MINI_TEST("Plane", "Is Planar")
+def test_plane_is_planar():
+    from laika_py import Plane
+    from laika_py import Point
+
+    skipped = [
+        Point(0.0, 0.0, 0.0),
+        Point(1.0, 0.0, 0.0),
+        Point(2.0, 0.0, 0.0),
+        Point(0.0, 0.0, 1.0),
+        Point(0.0, 1.0, 1.0),
+        Point(1.0, 0.0, 1.0),
+    ]
+    collinear = [
+        Point(0.0, 0.0, 0.0),
+        Point(1.0, 1.0, 1.0),
+        Point(3.0, 3.0, 3.0),
+        Point(2.0, 2.0, 2.0),
+    ]
+    noisy = [
+        Point(0.0, 0.0, 0.0),
+        Point(1.0, 0.0, 0.0),
+        Point(0.0, 1.0, 0.0),
+        Point(10.0, 10.0, 0.006),
+        Point(10.0, -10.0, -0.006),
+        Point(-10.0, 10.0, -0.006),
+        Point(-10.0, -10.0, 0.006),
+    ]
+    inside = []
+    outside = []
+
+    for k in range(2):
+        inside.append(Point(0.0, 0.0, 0.018 * k))
+        inside.append(Point(2.0, 0.0, 0.018 * k))
+        inside.append(Point(2.0, 2.0, 0.018 * k))
+        inside.append(Point(0.0, 2.0, 0.018 * k))
+        outside.append(Point(0.0, 0.0, 0.022 * k))
+        outside.append(Point(2.0, 0.0, 0.022 * k))
+        outside.append(Point(2.0, 2.0, 0.022 * k))
+        outside.append(Point(0.0, 2.0, 0.022 * k))
+
+    fitted = Plane.xy_plane()
+    centred = Plane.xy_plane()
+
+    MINI_CHECK(not Plane.is_planar(skipped, 0.01))
+    MINI_CHECK(Plane.is_planar(collinear, 0.01))
+    MINI_CHECK(Plane.is_planar(noisy, 0.01, fitted))
+    MINI_CHECK(TOLERANCE.is_close(abs(fitted.z_axis[2]), 1.0))
+    MINI_CHECK(Plane.is_planar(inside, 0.01, centred))
+    MINI_CHECK(TOLERANCE.is_close(centred.origin[2], 0.009))
+    MINI_CHECK(not Plane.is_planar(outside, 0.01))
+
+
 @MINI_TEST("Plane", "Translate By Normal")
 def test_plane_translate_by_normal():
     from laika_py import Plane
