@@ -5,6 +5,7 @@ import heapq
 import json
 import math
 import uuid
+from enum import Enum
 from .color import Color
 from .plane import Plane
 from .point import Point
@@ -192,6 +193,14 @@ def _mapbox_polylabel(
         heapq.heappush(queue, _PCell(cell.cx + nh, cell.cy + nh, nh, polygon))
 
     return (best.cx, best.cy, best.d)
+
+
+class OffsetJoin(Enum):
+    """Corner style of planar offsets."""
+
+    MITER = "miter"
+    ROUND = "round"
+    BEVEL = "bevel"
 
 
 class Polyline:
@@ -973,51 +982,129 @@ class Polyline:
         """Return a Ramer-Douglas-Peucker copy."""
         return Polyline(Polyline.simplify_points(self.get_points(), tolerance))
 
-    def cut_by_plane(self, plane: Plane, flip: bool | None = None) -> Polyline:
-        """Return the part on one side of plane; flip picks the normal side, unset keeps the arc-length midpoint side."""
+    def split_by_plane(
+        self, plane: Plane, tolerance: float = Tolerance.ABSOLUTE
+    ) -> list[Polyline]:
+        """Return the pieces between the crossings of plane in traversal order, vertices within tolerance of it on the plane; a closed loop joins the piece across its seam."""
 
-        n = self.point_count()
+        points = self.get_points()
+        n = len(points)
 
         if n < 2:
-            return self.duplicate()
+            return [self.duplicate()]
 
-        normal = plane.z_axis
-        origin = plane.origin
-        keep_sign = 1.0
+        distances = []
+        sides = []
 
-        if flip is not None:
-            keep_sign = 1.0 if flip else -1.0
+        for point in points:
+            distance = plane.signed_distance(point)
+            distances.append(distance)
+
+            if distance > tolerance:
+                sides.append(1)
+            elif distance < -tolerance:
+                sides.append(-1)
+            else:
+                sides.append(0)
+
+        closed = self.is_closed()
+        order = list(range(n))
+
+        if closed:
+            first = 0
+
+            while first < n and sides[first] == 0:
+                first += 1
+
+            if first == n:
+                return [self.duplicate()]
+
+            order = []
+
+            for i in range(first, n - 1):
+                order.append(i)
+
+            for i in range(first + 1):
+                order.append(i)
+
+        pieces = []
+        piece = [points[order[0]]]
+        previous = sides[order[0]]
+
+        for k in range(len(order) - 1):
+            i = order[k]
+            j = order[k + 1]
+
+            if sides[j] != 0 and previous != 0 and sides[j] != previous:
+                cut = points[i]
+
+                if sides[i] != 0:
+                    cut = points[i] + (points[j] - points[i]) * (
+                        distances[i] / (distances[i] - distances[j])
+                    )
+                    piece.append(cut)
+
+                pieces.append(piece)
+                piece = [cut]
+
+            piece.append(points[j])
+
+            if sides[j] != 0:
+                previous = sides[j]
+
+        if len(pieces) == 0:
+            return [self.duplicate()]
+
+        if closed:
+            piece.pop()
+            piece.extend(pieces[0])
+            pieces[0] = piece
         else:
-            keep_sign = (
-                1.0
-                if normal.dot(self._point_at_length(self.length() * 0.5) - origin)
-                >= 0.0
-                else -1.0
-            )
+            pieces.append(piece)
 
         result = []
 
-        for i in range(n - 1):
-            a = self.get_point(i)
-            b = self.get_point(i + 1)
-            da = normal.dot(a - origin)
-            db = normal.dot(b - origin)
+        for part in pieces:
+            result.append(Polyline(part))
 
-            if da * keep_sign >= 0.0:
-                result.append(a)
+        return result
 
-            if (da > 0.0) != (db > 0.0):
-                result.append(a + (b - a) * (da / (da - db)))
+    def cut_by_plane(
+        self,
+        plane: Plane,
+        flip: bool | None = None,
+        tolerance: float = Tolerance.ABSOLUTE,
+    ) -> Polyline:
+        """Return the first split_by_plane piece on the kept side, never joining separate runs; flip picks the normal side, unset the arc-length midpoint side."""
 
-        last = self.get_point(n - 1)
+        if self.point_count() < 2:
+            return self.duplicate()
 
-        if normal.dot(last - origin) * keep_sign >= 0.0:
-            result.append(last)
+        keep_sign = 1.0
 
-        cut = Polyline(result)
-        cut.remove_consecutive_duplicates(1e-6)
+        if flip is not None and not flip:
+            keep_sign = -1.0
 
-        return cut
+        if (
+            flip is None
+            and plane.signed_distance(self._point_at_length(self.length() * 0.5))
+            < -tolerance
+        ):
+            keep_sign = -1.0
+
+        for piece in self.split_by_plane(plane, tolerance):
+            side = 0.0
+
+            for point in piece.get_points():
+                side = plane.signed_distance(point)
+
+                if abs(side) > tolerance:
+                    break
+
+            if abs(side) <= tolerance or side * keep_sign > 0.0:
+                return piece
+
+        return Polyline()
 
     def offset_sides(self, distances: list[float]) -> Polyline:
         """Return the loop closed with side i moved right of its direction in xy by distances[i], outwards for a counter-clockwise loop; corners mitred, the larger distance where two sides are parallel; empty for fewer than three corners or distances than sides."""
@@ -1106,6 +1193,102 @@ class Polyline:
             result.append(point)
 
         return Polyline(result)
+
+    def offset(
+        self,
+        distance: float,
+        join: OffsetJoin = OffsetJoin.MITER,
+        tolerance: float = Tolerance.APPROXIMATION,
+        miter_limit: float = 2.0,
+    ) -> list[Polyline]:
+        """Return offset_regions of this closed loop, or for an open polyline the band within distance of it in xy, ends round for a round join and flat otherwise."""
+
+        from .boolean_polyline import BooleanPolyline
+
+        if self.is_closed():
+            return Polyline.offset_regions(
+                [self], distance, join, tolerance, miter_limit
+            )
+
+        flat = []
+
+        for point in self.get_points():
+            flat.append(Point(point[0], point[1], 0.0))
+
+        path = Polyline(flat)
+        path.remove_consecutive_duplicates(Tolerance.ABSOLUTE)
+        points = path.get_points()
+        n = len(points)
+
+        if n < 2 or distance == 0.0:
+            return []
+
+        radius = abs(distance)
+        backward = list(points)
+        backward.reverse()
+        pieces = []
+        _offset_pieces(points, False, radius, join, tolerance, miter_limit, pieces)
+        _offset_pieces(backward, False, radius, join, tolerance, miter_limit, pieces)
+
+        if join == OffsetJoin.ROUND:
+            pieces.append(_offset_cap(points[0], points[1], radius, tolerance))
+            pieces.append(_offset_cap(points[n - 1], points[n - 2], radius, tolerance))
+
+        result = BooleanPolyline.compute_union(pieces)
+
+        for i in range(len(result)):
+            result[i] = _offset_clean(result[i])
+
+        return result
+
+    @staticmethod
+    def offset_regions(
+        rings: list[Polyline],
+        distance: float,
+        join: OffsetJoin = OffsetJoin.MITER,
+        tolerance: float = Tolerance.APPROXIMATION,
+        miter_limit: float = 2.0,
+    ) -> list[Polyline]:
+        """Return the closed rings in xy, outer counter-clockwise and holes clockwise, of the region of closed rings grown by distance or shrunk when negative; round arcs deviate at most tolerance, miters reach at most miter_limit times distance."""
+
+        from .boolean_polyline import BooleanPolyline
+
+        closed = []
+
+        for ring in rings:
+            if ring.is_closed() and ring.point_count() > 3:
+                closed.append(ring)
+
+        regions = BooleanPolyline.compute_regions(closed, [], 1)
+
+        if len(regions) == 0 or distance == 0.0:
+            return regions
+
+        radius = abs(distance)
+        result = []
+
+        if distance > 0.0:
+            pieces = list(regions)
+
+            for ring in regions:
+                _offset_pieces(
+                    ring.open_points(),
+                    True,
+                    radius,
+                    join,
+                    tolerance,
+                    miter_limit,
+                    pieces,
+                )
+
+            result = BooleanPolyline.compute_union(pieces)
+        else:
+            result = _offset_inset(regions, radius, join, tolerance, miter_limit)
+
+        for i in range(len(result)):
+            result[i] = _offset_clean(result[i])
+
+        return result
 
     def extended(self, start: float, end: float) -> Polyline:
         """Return a copy with the first point pushed out by start and the last by end along their segments."""
@@ -2520,3 +2703,261 @@ class Polyline:
         keep[max_idx] = True
         Polyline._simplify_rdp(points, start, max_idx, tolerance, keep)
         Polyline._simplify_rdp(points, max_idx, end, tolerance, keep)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Offset helpers
+# ═══════════════════════════════════════════════════════════════════════════
+def _offset_ring(points: list[Point]) -> Polyline:
+    """Return points as a closed counter-clockwise ring in xy."""
+
+    area = 0.0
+
+    for i in range(len(points)):
+        a = points[i]
+        b = points[(i + 1) % len(points)]
+        area += a[0] * b[1] - b[0] * a[1]
+
+    if area < 0.0:
+        points.reverse()
+
+    points.append(points[0])
+
+    return Polyline(points)
+
+
+def _offset_arc(
+    center: Point,
+    first: Vector,
+    last: Vector,
+    angle: float,
+    radius: float,
+    tolerance: float,
+) -> list[Point]:
+    """Return the arc points from center + first * radius turning by angle to center + last * radius, chords within tolerance of the arc."""
+
+    ratio = max(min(tolerance / radius, 1.0), 0.0)
+    step = max(2.0 * math.acos(1.0 - ratio), abs(angle) / 1024.0)
+    count = max(1, math.ceil(abs(angle) / step))
+    points = [center + first * radius]
+
+    for k in range(1, count):
+        c = math.cos(angle * k / count)
+        s = math.sin(angle * k / count)
+        points.append(
+            center
+            + Vector(first[0] * c - first[1] * s, first[0] * s + first[1] * c, 0.0)
+            * radius
+        )
+
+    points.append(center + last * radius)
+
+    return points
+
+
+def _offset_corner(
+    corner: Point,
+    before: Vector,
+    after: Vector,
+    radius: float,
+    join: OffsetJoin,
+    tolerance: float,
+    miter_limit: float,
+) -> list[Point]:
+    """Return the piece filling the gap between the right normals before and after a left turn at corner."""
+
+    start = corner + before * radius
+    end = corner + after * radius
+
+    if join == OffsetJoin.ROUND:
+        angle = math.atan2(
+            before[0] * after[1] - before[1] * after[0], before.dot(after)
+        )
+        fan = [corner]
+        fan.extend(_offset_arc(corner, before, after, angle, radius, tolerance))
+
+        return fan
+
+    bisector = (before + after).normalized()
+    cosine = before.dot(bisector)
+    tip = corner + bisector * (radius / cosine)
+
+    if join == OffsetJoin.MITER and cosine * miter_limit >= 1.0:
+        return [corner, start, tip, end]
+
+    fraction = (miter_limit - cosine) * cosine / (1.0 - cosine * cosine)
+
+    if join == OffsetJoin.BEVEL or fraction <= 0.0:
+        return [corner, start, end]
+
+    return [
+        corner,
+        start,
+        start + (tip - start) * fraction,
+        end + (tip - end) * fraction,
+        end,
+    ]
+
+
+def _offset_cap(end: Point, inner: Point, radius: float, tolerance: float) -> Polyline:
+    """Return the half disk closing the band at end, away from its neighbour inner."""
+
+    direction = (end - inner).normalized()
+    normal = Vector(direction[1], -direction[0], 0.0)
+    fan = [end]
+    fan.extend(_offset_arc(end, normal, -normal, Tolerance.PI, radius, tolerance))
+
+    return _offset_ring(fan)
+
+
+def _offset_pieces(
+    points: list[Point],
+    closed: bool,
+    radius: float,
+    join: OffsetJoin,
+    tolerance: float,
+    miter_limit: float,
+    pieces: list[Polyline],
+) -> None:
+    """Append the strip right of each segment of points and the corner piece where that side opens at a left turn."""
+
+    n = len(points)
+    segments = n - 1
+
+    if closed:
+        segments = n
+
+    normals = []
+
+    for i in range(segments):
+        direction = (points[(i + 1) % n] - points[i]).normalized()
+        normals.append(Vector(direction[1], -direction[0], 0.0))
+
+    for i in range(segments):
+        a = points[i]
+        b = points[(i + 1) % n]
+        pieces.append(
+            _offset_ring([a, a + normals[i] * radius, b + normals[i] * radius, b])
+        )
+
+    for i in range(1, segments + 1):
+        before = normals[i - 1]
+        after = normals[i % segments]
+        inside = closed or i < segments
+
+        if inside and before[0] * after[1] - before[1] * after[0] > 0.0:
+            pieces.append(
+                _offset_ring(
+                    _offset_corner(
+                        points[i % n],
+                        before,
+                        after,
+                        radius,
+                        join,
+                        tolerance,
+                        miter_limit,
+                    )
+                )
+            )
+
+
+def _offset_clean(ring: Polyline) -> Polyline:
+    """Return ring without the vertices nearer than 1e-8 of its largest coordinate to the line through their neighbours."""
+
+    points = ring.open_points()
+    extent = 1.0
+
+    for point in points:
+        extent = max(extent, abs(point[0]), abs(point[1]))
+
+    epsilon = 1e-8 * extent
+    sweeps = len(points)
+    sweep = 0
+    changed = True
+
+    while sweep < sweeps and changed and len(points) > 3:
+        changed = False
+        kept = []
+
+        for i in range(len(points)):
+            previous = points[-1]
+
+            if len(kept) > 0:
+                previous = kept[-1]
+
+            along = points[(i + 1) % len(points)] - previous
+            away = points[i] - previous
+            distance = away.magnitude()
+
+            if along.magnitude() > epsilon:
+                distance = (
+                    abs(along[0] * away[1] - along[1] * away[0]) / along.magnitude()
+                )
+
+            if distance < epsilon:
+                changed = True
+            else:
+                kept.append(points[i])
+
+        if len(kept) < 3:
+            break
+
+        points = kept
+        sweep += 1
+
+    points.append(points[0])
+
+    return Polyline(points)
+
+
+def _offset_inset(
+    regions: list[Polyline],
+    radius: float,
+    join: OffsetJoin,
+    tolerance: float,
+    miter_limit: float,
+) -> list[Polyline]:
+    """Return the closed rings of regions shrunk by radius: the holes of their complement in a frame grown by radius, turned."""
+
+    from .boolean_polyline import BooleanPolyline
+
+    low_x = regions[0].get_point(0)[0]
+    low_y = regions[0].get_point(0)[1]
+    high_x = low_x
+    high_y = low_y
+
+    for ring in regions:
+        for point in ring.get_points():
+            low_x = min(low_x, point[0])
+            low_y = min(low_y, point[1])
+            high_x = max(high_x, point[0])
+            high_y = max(high_y, point[1])
+
+    margin = (2.0 + miter_limit) * radius
+    low = Point(low_x - margin, low_y - margin, 0.0)
+    high = Point(high_x + margin, high_y + margin, 0.0)
+    right = Point(high[0], low[1], 0.0)
+    left = Point(low[0], high[1], 0.0)
+    pieces = [_offset_ring([low, right, high, left])]
+
+    for ring in regions:
+        turned = ring.reversed()
+        pieces.append(turned)
+        _offset_pieces(
+            turned.open_points(), True, radius, join, tolerance, miter_limit, pieces
+        )
+
+    complement = BooleanPolyline.compute_union(pieces)
+    frame = 0
+
+    for i in range(1, len(complement)):
+        if complement[i].area() > complement[frame].area():
+            frame = i
+
+    result = []
+
+    for i in range(len(complement)):
+        if i != frame:
+            result.append(complement[i].reversed())
+
+    return result

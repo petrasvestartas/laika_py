@@ -2357,6 +2357,38 @@ class BooleanPolyline:
         return rings
 
     @staticmethod
+    def compute_union(rings: list[Polyline]) -> list[Polyline]:
+        """Compute the nonzero union of closed rings in xy taken with their own orientation, a point inside when their winding numbers do not sum to zero; returns closed rings, outer counter-clockwise and holes clockwise."""
+
+        flat = []
+        coords = []
+
+        for ring in rings:
+            count = _v_strip_closing(ring.coords, len(ring.coords) // 3)
+
+            if count < 3:
+                continue
+
+            flat.append(ring.coords[: count * 3])
+            coords.extend(ring.coords[: count * 3])
+
+        bool_scale = _v_bool_scale(coords, len(coords) // 3, [], 0)
+        sc = _VattiScratch()
+
+        for ring in flat:
+            _v_add_path_from_doubles(ring, len(ring) // 3, 0, bool_scale, sc)
+
+        if not _v_execute_internal(sc, 1):
+            return []
+
+        result = _v_extract(sc, 1.0 / bool_scale)
+
+        for ring in result:
+            ring.add_point(ring.get_point(0))
+
+        return result
+
+    @staticmethod
     def compute_count(a: Polyline, b: Polyline, clip_type: int) -> int:
         """Return the number of output points of compute without building polylines."""
 
