@@ -238,6 +238,31 @@ def test_nurbssurface_attributes():
     MINI_CHECK(s_count_1)
 
 
+@MINI_TEST("NurbsSurface", "Is Planar")
+def test_nurbssurface_is_planar():
+    from laika_py import NurbsSurface
+    from laika_py import Plane
+    from laika_py import Point
+
+    points = [
+        Point(0.0, 0.0, 0.0),
+        Point(1.0, 0.0, 0.0),
+        Point(2.0, 1e-6, 1e-7),
+        Point(0.0, 10.0, 0.0),
+        Point(1.0, 10.0, 0.0),
+        Point(2.0, 10.0, 0.0),
+    ]
+    flat = NurbsSurface.create(False, False, 1, 2, 2, 3, points)
+    lifted = list(points)
+    lifted[4] = Point(1.0, 10.0, 0.5)
+    bent = NurbsSurface.create(False, False, 1, 2, 2, 3, lifted)
+    plane = Plane.xy_plane()
+
+    MINI_CHECK(flat.is_planar(plane, 1e-6))
+    MINI_CHECK(TOLERANCE.is_close(abs(plane.z_axis[2]), 1.0))
+    MINI_CHECK(not bent.is_planar(None, 1e-6))
+
+
 @MINI_TEST("NurbsSurface", "Control Vertices Access")
 def test_control_vertices_access():
     from laika_py import NurbsSurface

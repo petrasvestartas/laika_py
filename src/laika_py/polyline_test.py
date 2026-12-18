@@ -492,6 +492,125 @@ def test_polyline_point_in_polygon_2d():
     MINI_CHECK(not sq.point_in_polygon_2d(Point(2.0, 2.0, 0.0)))
 
 
+@MINI_TEST("Polyline", "Classify Point")
+def test_polyline_classify_point():
+    from laika_py import Polyline
+    from laika_py import Point
+
+    sq = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+            Point(1.0, 1.0, 0.0),
+            Point(0.0, 1.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+        ]
+    )
+    notch = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(3.0, 0.0, 0.0),
+            Point(3.0, 3.0, 0.0),
+            Point(2.0, 3.0, 0.0),
+            Point(2.0, 1.0, 0.0),
+            Point(1.0, 1.0, 0.0),
+            Point(1.0, 3.0, 0.0),
+            Point(0.0, 3.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+        ]
+    )
+    wall = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(3.0, 3.0, 0.0),
+            Point(3.0, 3.0, 3.0),
+            Point(2.0, 2.0, 3.0),
+            Point(2.0, 2.0, 1.0),
+            Point(1.0, 1.0, 1.0),
+            Point(1.0, 1.0, 3.0),
+            Point(0.0, 0.0, 3.0),
+        ]
+    )
+    probes = [
+        Point(0.5, 0.5, 0.0),
+        Point(2.0, 2.0, 0.0),
+        Point(0.5, 0.0, 0.0),
+        Point(1.0, 1.0, 0.0),
+        Point(0.0, 0.3, 0.0),
+    ]
+    agree = 0
+
+    for probe in probes:
+        if sq.point_in_polygon_2d(probe) == (sq.classify_point(probe, 0.0) >= 0):
+            agree += 1
+
+    MINI_CHECK(sq.classify_point(Point(0.5, 0.5, 0.0), 0.01) == 1)
+    MINI_CHECK(sq.classify_point(Point(2.0, 2.0, 0.0), 0.01) == -1)
+    MINI_CHECK(sq.classify_point(Point(0.5, 0.0, 0.0), 0.0) == 0)
+    MINI_CHECK(sq.classify_point(Point(1.0, 1.0, 0.0), 0.0) == 0)
+    MINI_CHECK(sq.classify_point(Point(0.5, 0.005, 0.0), 0.01) == 0)
+    MINI_CHECK(sq.classify_point(Point(0.5, 0.005, 0.0), 0.001) == 1)
+    MINI_CHECK(sq.classify_point(Point(0.5, -0.005, 0.0), 0.001) == -1)
+    MINI_CHECK(agree == 5)
+    MINI_CHECK(notch.classify_point(Point(0.5, 2.0, 0.0), 0.01) == 1)
+    MINI_CHECK(notch.classify_point(Point(1.5, 2.0, 0.0), 0.01) == -1)
+    MINI_CHECK(notch.classify_point(Point(1.5, 1.0, 0.0), 0.01) == 0)
+    MINI_CHECK(notch.classify_point(Point(2.0, 3.0, 0.0), 0.01) == 0)
+    MINI_CHECK(wall.classify_point(Point(0.5, 0.5, 2.0), 0.01) == 1)
+    MINI_CHECK(wall.classify_point(Point(0.8, 0.2, 2.0), 0.01) == 1)
+    MINI_CHECK(wall.classify_point(Point(1.5, 1.5, 2.0), 0.01) == -1)
+    MINI_CHECK(wall.classify_point(Point(0.0, 0.0, 1.5), 0.01) == 0)
+    MINI_CHECK(not wall.point_in_polygon_2d(Point(0.8, 0.2, 2.0)))
+
+
+@MINI_TEST("Polyline", "Is Planar")
+def test_polyline_is_planar():
+    from laika_py import Polyline
+    from laika_py import Point
+
+    skipped = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+            Point(2.0, 0.0, 0.0),
+            Point(0.0, 0.0, 1.0),
+            Point(0.0, 1.0, 1.0),
+            Point(1.0, 0.0, 1.0),
+        ]
+    )
+    tilted = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(2.0, 0.0, 2.0),
+            Point(2.0, 2.0, 2.0),
+            Point(0.0, 2.0, 0.0),
+            Point(0.0, 0.0, 0.0),
+        ]
+    )
+    collinear = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(1.0, 0.0, 0.0),
+            Point(3.0, 0.0, 0.0),
+        ]
+    )
+    warped = Polyline(
+        [
+            Point(0.0, 0.0, 0.0),
+            Point(2.0, 0.0, 0.0),
+            Point(2.0, 2.0, 0.018),
+            Point(0.0, 2.0, 0.0),
+        ]
+    )
+
+    MINI_CHECK(not skipped.is_planar(0.01))
+    MINI_CHECK(tilted.is_planar(1e-9))
+    MINI_CHECK(collinear.is_planar(0.0))
+    MINI_CHECK(warped.is_planar(0.01))
+    MINI_CHECK(warped.is_planar(0.005))
+    MINI_CHECK(not warped.is_planar(0.004))
+
+
 @MINI_TEST("Polyline", "Trim Rectangles By Plane")
 def test_polyline_trim_rectangles_by_plane():
     from laika_py import Plane

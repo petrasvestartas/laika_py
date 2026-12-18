@@ -569,31 +569,12 @@ class NurbsCurve:
         if not self.is_valid() or self.m_cv_count < 3:
             return True
 
-        p0 = self.get_cv(0)
-        p1 = self.get_cv(self.m_cv_count // 2)
-        p2 = self.get_cv(self.m_cv_count - 1)
-        v1 = p1 - p0
-        v2 = p2 - p0
-        normal = v1.cross(v2)
-
-        if normal.magnitude() < tolerance:
-            return True
+        points = []
 
         for i in range(self.m_cv_count):
-            p = self.get_cv(i)
-            v = p - p0
+            points.append(self.get_cv(i))
 
-            if abs(v.dot(normal)) / normal.magnitude() > tolerance:
-                return False
-
-        if plane is not None:
-            normal.normalize_self()
-
-            x_axis = Vector(v1[0], v1[1], v1[2])
-            x_axis.normalize_self()
-            NurbsCurve._assign_plane(plane, Plane(p0, x_axis, normal.cross(x_axis)))
-
-        return True
+        return Plane.is_planar(points, tolerance, plane)
 
     def is_arc(
         self, plane: Plane | None = None, tolerance: float = Tolerance.ZERO_TOLERANCE

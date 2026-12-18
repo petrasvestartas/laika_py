@@ -634,6 +634,140 @@ class Plane:
 
         return dist0 < tol and dist1 < tol
 
+    @staticmethod
+    def _planar_frame(
+        points: list[Point], tolerance: float
+    ) -> tuple[Vector, Vector, Vector] | None:
+        """Frame of the points: x toward the point farthest from the first, z normal to the point farthest from that line; None when they lie within tolerance of a line."""
+
+        far = 0
+
+        for i in range(1, len(points)):
+            if (points[i] - points[0]).magnitude() > (points[far] - points[0]).magnitude():
+                far = i
+
+        baseline = points[far] - points[0]
+        length = baseline.magnitude()
+
+        if length <= tolerance:
+            return None
+
+        apex = 0
+        height = 0.0
+
+        for i in range(1, len(points)):
+            distance = baseline.cross(points[i] - points[0]).magnitude() / length
+
+            if distance > height:
+                apex = i
+                height = distance
+
+        if height <= tolerance:
+            return None
+
+        x_axis = baseline / length
+        z_axis = baseline.cross(points[apex] - points[0])
+        z_axis.normalize_self()
+        y_axis = z_axis.cross(x_axis)
+        y_axis.normalize_self()
+
+        return x_axis, y_axis, z_axis
+
+    @staticmethod
+    def _planar_spread(
+        points: list[Point], origin: Point, normal: Vector
+    ) -> tuple[float, float]:
+        """Half the spread of the point distances along normal from origin, and their middle."""
+
+        low = 0.0
+        high = 0.0
+
+        for point in points:
+            distance = (point - origin).dot(normal)
+            low = min(low, distance)
+            high = max(high, distance)
+
+        return (high - low) * 0.5, (high + low) * 0.5
+
+    @staticmethod
+    def _planar_fit(
+        points: list[Point],
+        origin: Point,
+        x_axis: Vector,
+        y_axis: Vector,
+        z_axis: Vector,
+    ) -> Vector:
+        """Normal of the least-squares plane z = a x + b y + c through the points in the frame."""
+
+        n = float(len(points))
+        mx = 0.0
+        my = 0.0
+        mz = 0.0
+
+        for point in points:
+            mx += (point - origin).dot(x_axis) / n
+            my += (point - origin).dot(y_axis) / n
+            mz += (point - origin).dot(z_axis) / n
+
+        sxx = 0.0
+        sxy = 0.0
+        syy = 0.0
+        sxz = 0.0
+        syz = 0.0
+
+        for point in points:
+            x = (point - origin).dot(x_axis) - mx
+            y = (point - origin).dot(y_axis) - my
+            z = (point - origin).dot(z_axis) - mz
+            sxx += x * x
+            sxy += x * y
+            syy += y * y
+            sxz += x * z
+            syz += y * z
+
+        determinant = sxx * syy - sxy * sxy
+        a = (sxz * syy - syz * sxy) / determinant
+        b = (syz * sxx - sxz * sxy) / determinant
+        normal = z_axis - x_axis * a - y_axis * b
+        normal.normalize_self()
+
+        return normal
+
+    @staticmethod
+    def is_planar(
+        points: list[Point], tolerance: float, plane: Plane | None = None
+    ) -> bool:
+        """Return whether every point lies within tolerance of one plane, writing the centred or best-fit plane when the points span one."""
+
+        if len(points) < 3:
+            return True
+
+        frame = Plane._planar_frame(points, tolerance)
+
+        if frame is None:
+            return True
+
+        x_axis, y_axis, z_axis = frame
+        spread = Plane._planar_spread(points, points[0], z_axis)
+
+        if spread[0] > tolerance:
+            for _ in range(3):
+                z_axis = Plane._planar_fit(points, points[0], x_axis, y_axis, z_axis)
+                y_axis = z_axis.cross(x_axis)
+                y_axis.normalize_self()
+                x_axis = y_axis.cross(z_axis)
+
+            spread = Plane._planar_spread(points, points[0], z_axis)
+
+        if plane is not None:
+            plane._origin = points[0] + z_axis * spread[1]
+            plane._x_axis = x_axis
+            plane._y_axis = y_axis
+            plane._z_axis = z_axis
+            plane._update_equation()
+
+        return spread[0] <= tolerance
+
     def translate_by_normal(self, distance: float) -> Plane:
         """Return a copy moved along z by distance."""
 

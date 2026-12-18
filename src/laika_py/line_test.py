@@ -535,6 +535,39 @@ def test_line_split_at_crossings_zero_length():
     MINI_CHECK(zero == 0)
 
 
+@MINI_TEST("Line", "Split At Crossings Endpoint Order")
+def test_line_split_at_crossings_endpoint_order():
+    from laika_py import Line
+    from laika_py import Point
+
+    a = Point(-0.4, -0.6, 0.0)
+    b = Point(0.4, 0.6, 0.0)
+    c = Point(-0.2, -0.3, 0.0)
+    d = Point(-0.3, -0.1, 0.0)
+    ab = [
+        Line.from_points(a, b),
+        Line.from_points(b, a),
+    ]
+    cd = [
+        Line.from_points(c, d),
+        Line.from_points(d, c),
+    ]
+    da = [
+        Line.from_points(d, a),
+        Line.from_points(a, d),
+    ]
+    triangles = 0
+
+    for flip in range(8):
+        lines = [ab[flip % 2], cd[flip // 2 % 2], da[flip // 4]]
+        split = Line.split_at_crossings(lines, [], 0.0, 1e-9)
+
+        if len(split[0]) == 3:
+            triangles += 1
+
+    MINI_CHECK(triangles == 8)
+
+
 @MINI_TEST("Line", "Is Visible Round Trip")
 def test_line_is_visible_round_trip():
     from laika_py import Line
