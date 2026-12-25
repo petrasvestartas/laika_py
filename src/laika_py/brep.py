@@ -108,7 +108,7 @@ def _in_range(index: int, count: int) -> bool:
 # Shapes
 # ═══════════════════════════════════════════════════════════════════════════
 class BRepRef:
-    """TopoDS_Shape: an oriented reference to a sub-shape (index into the owning table)"""
+    """An oriented reference to a sub-shape (index into the owning table)"""
 
     def __init__(self, index: int = -1, orientation: int = BRepOrientation.Forward):
         self.index = index  # Index into the owning table.
@@ -125,7 +125,7 @@ class BRepRef:
 
 
 class BRepVertex:
-    """BRep_TVertex"""
+    """A vertex: a point with its tolerance"""
 
     def __init__(
         self,
@@ -141,7 +141,7 @@ class BRepVertex:
 
 
 class BRepCurveOnSurface:
-    """BRep_CurveOnSurface: curve_2d_index_2 is the pcurve of the REVERSED use on a closed surface (seam), -1 otherwise; pcurves run in the edge's own direction"""
+    """Where an edge lies on a surface: curve_2d_index_2 is the pcurve of the REVERSED use on a closed surface (seam), -1 otherwise; pcurves run in the edge's own direction"""
 
     def __init__(
         self,
@@ -155,7 +155,7 @@ class BRepCurveOnSurface:
 
 
 class BRepEdge:
-    """BRep_TEdge: curve_3d_index is -1 for a degenerated edge (sphere pole, cone apex)"""
+    """An edge: curve_3d_index is -1 for a degenerated edge (sphere pole, cone apex)"""
 
     def __init__(self):
         self.curve_3d_index = -1  # 3D curve, -1 when degenerated.
@@ -169,14 +169,14 @@ class BRepEdge:
 
 
 class BRepWire:
-    """TopoDS_TWire"""
+    """A wire: oriented edge uses in order"""
 
     def __init__(self, edges: list[BRepRef] | None = None):
         self.edges: list[BRepRef] = list(edges) if edges else []  # Traversal order.
 
 
 class BRepFace:
-    """BRep_TFace: the first wire is the outer boundary; facecolor None means unset"""
+    """A face: the first wire is the outer boundary; facecolor None means unset"""
 
     def __init__(self):
         self.surface_index = -1  # Underlying surface.
@@ -188,14 +188,14 @@ class BRepFace:
 
 
 class BRepShell:
-    """TopoDS_TShell"""
+    """A shell: oriented face uses"""
 
     def __init__(self, faces: list[BRepRef] | None = None):
         self.faces: list[BRepRef] = list(faces) if faces else []  # Oriented faces.
 
 
 class BRepSolid:
-    """TopoDS_TSolid"""
+    """A solid: oriented shell uses"""
 
     def __init__(self, shells: list[BRepRef] | None = None):
         self.shells: list[BRepRef] = list(shells) if shells else []  # Outer first.
@@ -665,7 +665,7 @@ def _face_components(
 
 
 def _close_free_faces(b: BRep) -> None:
-    """BRepBuilderAPI_Sewing + MakeSolid for free faces: when every edge is shared by exactly two face uses, one shell per connected component wound outward and one solid per shell"""
+    """Join free faces into shells and solids: when every edge is shared by exactly two face uses, one shell per connected component wound outward and one solid per shell"""
 
     nf = b.face_count()
 
@@ -3001,7 +3001,7 @@ def _winding(mesh: Mesh, point: Point) -> float:
 # BRep
 # ═══════════════════════════════════════════════════════════════════════════
 class BRep:
-    """Boundary representation after OCCT's TopoDS/BRep model: geometry pools, indexed shape tables, every parent -> child link a BRepRef carrying the orientation"""
+    """Boundary representation: geometry pools, indexed shape tables, every parent -> child link a BRepRef carrying the orientation"""
 
     # ═══════════════════════════════════════════════════════════════════════════
     # Constructors
@@ -3542,7 +3542,7 @@ class BRep:
         return True
 
     def is_closed(self, shell_index: int) -> bool:
-        """BRep_Tool::IsClosed(shell): every non-degenerated edge is used exactly twice by the shell's faces (a seam counts twice through its two pcurves)"""
+        """Whether a shell is closed: every non-degenerated edge is used exactly twice by the shell's faces (a seam counts twice through its two pcurves)"""
 
         if shell_index < 0 or shell_index >= len(self.m_shells):
             return False
@@ -3584,7 +3584,7 @@ class BRep:
         return BRepOrientation.Forward
 
     def pcurve_index(self, edge_index: int, face_index: int, orientation: int) -> int:
-        """BRep_Tool::CurveOnSurface(E, F): the pcurve index of an edge on a face's surface for the given use orientation (the REVERSED pcurve on a seam); -1 if none"""
+        """The pcurve index of an edge on a face's surface for the given use orientation (the REVERSED pcurve on a seam); -1 if none"""
 
         if edge_index < 0 or edge_index >= len(self.m_edges):
             return -1

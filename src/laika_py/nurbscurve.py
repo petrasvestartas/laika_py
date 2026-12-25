@@ -150,7 +150,7 @@ class NurbsCurve:
         parameterization: CurveNurbsKnotStyle = CurveNurbsKnotStyle.Chord,
         end_condition: CurveInterpStyle = CurveInterpStyle.Rhino,
     ) -> NurbsCurve:
-        """Construct an interpolated cubic through points; Rhino (Bessel) or Occt (Lagrange) end tangents."""
+        """Construct an interpolated cubic through points; Bessel or Lagrange end tangents."""
 
         n = len(points)
 
@@ -183,7 +183,7 @@ class NurbsCurve:
         degree: int,
         periodic: bool = False,
     ) -> NurbsCurve:
-        """Construct from poles, weights, distinct knots and multiplicities (OCCT convention)."""
+        """Construct from poles, weights, distinct knots and multiplicities."""
 
         n = len(points)
         order = degree + 1
@@ -2926,7 +2926,7 @@ class NurbsCurve:
     def _lagrange_tangent(
         points: list[Point], params: list[float], i0: int, m: int, t: float
     ) -> Vector:
-        """Return the derivative at t of the Lagrange polynomial through m points from i0 (OCCT BuildTangents)."""
+        """Return the derivative at t of the Lagrange polynomial through m points from i0."""
 
         result = Vector(0.0, 0.0, 0.0)
 

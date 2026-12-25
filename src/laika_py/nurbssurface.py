@@ -330,7 +330,7 @@ class NurbsSurface:
         periodic_u: bool = False,
         periodic_v: bool = False,
     ) -> NurbsSurface:
-        """Construct from points[iv][iu], weights[iv][iu], distinct knots and multiplicities per direction (OCCT convention)."""
+        """Construct from points[iv][iu], weights[iv][iu], distinct knots and multiplicities per direction."""
 
         nv = len(points)
         nu = len(points[0]) if nv > 0 else 0

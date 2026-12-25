@@ -1775,7 +1775,7 @@ def _loops_bounds(loops: list[_Loop]) -> tuple[float, float, float, float]:
 
 
 def _pick_outer_loop(loops: list[_Loop]) -> None:
-    """Mark the loop with the largest uv extent as outer when none is marked (OCCT and FreeCAD write FACE_BOUND for the outer boundary)."""
+    """Mark the loop with the largest uv extent as outer when none is marked (some writers use FACE_BOUND for the outer boundary)."""
 
     for lp in loops:
         if lp.is_outer:
